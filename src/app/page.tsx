@@ -1,69 +1,134 @@
-import Image from "next/image";
+import Link from "next/link";
+import {
+  ArrowLeft,
+  CalendarClock,
+  CheckCircle2,
+  ClipboardCheck,
+  ShieldAlert,
+} from "lucide-react";
+import { HybridPatientChat } from "@/components/HybridPatientChat";
 
-export default function Home() {
+export default function PatientPortalPage() {
   return (
-    <div className="flex flex-col flex-1 items-center justify-center bg-zinc-50 font-sans dark:bg-black">
-      <main className="flex flex-1 w-full max-w-3xl flex-col items-center justify-between py-32 px-16 bg-white dark:bg-black sm:items-start">
-        <Image
-          className="dark:invert h-5 w-[100px]"
-          src="/next.svg"
-          alt="Next.js logo"
-          width={100}
-          height={20}
-          priority
-        />
-        <div className="flex flex-col items-center gap-6 text-center sm:items-start sm:text-left">
-          <h1 className="max-w-xs text-3xl font-semibold leading-10 tracking-tight text-black dark:text-zinc-50">
-            To get started, edit the{" "}
-            <code className="rounded bg-black/[.06] px-1.5 py-0.5 font-mono text-[0.9em] dark:bg-white/[.08]">
-              page.tsx
-            </code>{" "}
-            file.
+    <div className="max-w-[1440px] mx-auto px-4 sm:px-6 py-6">
+      {/* Editorial Top Header */}
+      <div className="border-b border-slate-900 pb-4 mb-6 flex flex-col md:flex-row md:items-end justify-between gap-4">
+        <div>
+          <div className="text-[11px] font-bold tracking-wider uppercase text-[#0D6E6E] mb-1">
+            بوابة المراجعين — بدون تسجيل دخول
+          </div>
+          <h1 className="text-2xl sm:text-3xl font-extrabold text-[#0F172A] tracking-tight">
+            الفرز الأولي وحجز العيادات التعليمية لطب الأسنان
           </h1>
-          <p className="max-w-md text-lg leading-8 text-zinc-600 dark:text-zinc-400">
-            Looking for a starting point or more instructions? Head over to{" "}
-            <a
-              href="https://vercel.com/templates?framework=next.js&utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Templates
-            </a>{" "}
-            or the{" "}
-            <a
-              href="https://nextjs.org/learn?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Learning
-            </a>{" "}
-            center.
+          <p className="text-sm text-slate-600 mt-1 max-w-2xl">
+            نظام ذكي يربط مراجعي بغداد مباشرة بشفتات طلبة المرحلتين الرابعة والخامسة الموثّقين في جامعة بغداد، الجامعة المستنصرية، وجامعة الفراهيدي.
           </p>
         </div>
-        <div className="flex flex-col gap-4 text-base font-medium sm:flex-row">
-          <a
-            className="flex h-12 w-full items-center justify-center gap-2 rounded-full bg-foreground px-5 text-background transition-colors hover:bg-[#383838] dark:hover:bg-[#ccc] md:w-[158px]"
-            href="https://vercel.com/new?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            <Image
-              className="dark:invert h-[14px] w-4"
-              src="/vercel.svg"
-              alt="Vercel logomark"
-              width={16}
-              height={14}
-            />
-            Deploy Now
-          </a>
-          <a
-            className="flex h-12 w-full items-center justify-center rounded-full border border-solid border-black/[.08] px-5 transition-colors hover:border-transparent hover:bg-black/[.04] dark:border-white/[.145] dark:hover:bg-[#1a1a1a] md:w-[158px]"
-            href="https://nextjs.org/docs?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Documentation
-          </a>
-        </div>
-      </main>
+        <Link
+          href="/demo"
+          className="inline-flex items-center gap-2 px-4 py-2 text-xs font-bold bg-[#0F172A] text-white hover:bg-[#0D6E6E] border border-slate-900 transition-colors rounded-none shrink-0"
+        >
+          <span>عرض مركز قيادة الوكيل الحي (لجنة التحكيم)</span>
+          <ArrowLeft className="w-4 h-4" />
+        </Link>
+      </div>
+
+      {/* Main 2-Column Swiss Editorial Grid */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        {/* Primary Patient Chat (8 cols) */}
+        <section className="lg:col-span-8">
+          <HybridPatientChat />
+        </section>
+
+        {/* Editorial Guide Sidebar (4 cols) */}
+        <aside className="lg:col-span-4 space-y-5">
+          {/* 3-Step Teaching Clinic Journey */}
+          <div className="bg-white border border-slate-900 rounded-none">
+            <div className="px-4 py-3 border-b border-slate-900 bg-[#0F172A] text-white flex items-center justify-between">
+              <h2 className="text-sm font-bold">رحلة المراجع في العيادة التعليمية</h2>
+              <span className="text-[11px] font-mono">3 STEPS</span>
+            </div>
+            <div className="divide-y divide-slate-200 text-xs">
+              <div className="p-4 flex gap-3">
+                <div className="w-7 h-7 bg-[#0D6E6E] text-white font-bold flex items-center justify-center shrink-0 tabular-nums">
+                  1
+                </div>
+                <div>
+                  <div className="font-bold text-sm text-[#0F172A] flex items-center gap-1.5">
+                    <ClipboardCheck className="w-4 h-4 text-[#0D6E6E]" />
+                    <span>فرز أولي ذكي باللهجة العراقية</span>
+                  </div>
+                  <p className="text-slate-600 mt-1 leading-relaxed">
+                    اشرح شكواك بالكتابة أو الصوت أو صورة سن/أشعة؛ يتحقق الوكيل أولاً من عدم وجود طوارئ ثم يحدد العيادة المطابقة من بين 11 عيادة تعليمية.
+                  </p>
+                </div>
+              </div>
+
+              <div className="p-4 flex gap-3">
+                <div className="w-7 h-7 bg-[#0D6E6E] text-white font-bold flex items-center justify-center shrink-0 tabular-nums">
+                  2
+                </div>
+                <div>
+                  <div className="font-bold text-sm text-[#0F172A] flex items-center gap-1.5">
+                    <CalendarClock className="w-4 h-4 text-[#0D6E6E]" />
+                    <span>فحص مبدئي على وقت الطالب الثابت</span>
+                  </div>
+                  <p className="text-slate-600 mt-1 leading-relaxed">
+                    مواعيد طلبة كليات طب الأسنان ثابتة أسبوعياً حسب جدول الكروب الأكاديمي. تختار الشفت الأقرب لمنطقتك في بغداد وتستلم تذكرة فحص مبدئي (Screening).
+                  </p>
+                </div>
+              </div>
+
+              <div className="p-4 flex gap-3">
+                <div className="w-7 h-7 bg-[#0D6E6E] text-white font-bold flex items-center justify-center shrink-0 tabular-nums">
+                  3
+                </div>
+                <div>
+                  <div className="font-bold text-sm text-[#0F172A] flex items-center gap-1.5">
+                    <CheckCircle2 className="w-4 h-4 text-[#0D6E6E]" />
+                    <span>تقييم Indicated وجدولة الجلسات</span>
+                  </div>
+                  <p className="text-slate-600 mt-1 leading-relaxed">
+                    يفحصك الطبيب المشرف في الكلية لتأكيد الصلاحية (Indicated). للحالات متعددة الجلسات (حشوة جذر أمامي، أطقم، لثة عميقة) تُجدول بقية الجلسات تلقائياً.
+                  </p>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Iraqi Dental College Clinical Scope Summary */}
+          <div className="bg-white border border-slate-300 rounded-none p-4 text-xs space-y-2.5">
+            <h3 className="font-bold text-sm text-[#0F172A] border-b border-slate-200 pb-2">
+              ضوابط القبول المعتمدة في الكليات المشاركة
+            </h3>
+            <ul className="space-y-1.5 text-slate-700 leading-relaxed list-disc list-inside">
+              <li>
+                <strong>حشوات الجذر (المرحلة الخامسة):</strong> للأسنان الأمامية فقط (3–4 جلسات)؛ الطواحن الخلفية غير مطابقة غالباً.
+              </li>
+              <li>
+                <strong>أسنان الأطفال:</strong> بتر اللب والحشوات في عيادة الأطفال، أما <strong>قلع أسنان الأطفال</strong> فيُحوّل لعيادة الطب الوقائي.
+              </li>
+              <li>
+                <strong>طب الفم والتقرحات المستمرة:</strong> أولوية فحص مبكر عالية مع مراجعة المُقيّم المختص.
+              </li>
+              <li>
+                <strong>تقويم الأسنان:</strong> مستثنى من استقبال المراجعين الخارجيين (للتدريب الأكاديمي بين الطلبة فقط).
+              </li>
+            </ul>
+          </div>
+
+          {/* Emergency Red-Flag Notice */}
+          <div className="bg-[#B91C1C]/5 border-2 border-[#B91C1C] rounded-none p-4 text-xs">
+            <div className="flex items-center gap-2 font-bold text-[#B91C1C] text-sm mb-1.5">
+              <ShieldAlert className="w-4 h-4 shrink-0" />
+              <span>حالات الطوارئ الفورية (122)</span>
+            </div>
+            <p className="text-slate-800 leading-relaxed">
+              في حال وجود تورم شديد بالوجه أو حول العين/الرقبة، حرارة عالية، نزيف لا يتوقف، أو صعوبة في التنفس والبلع، لا تنتظر موعد العيادة التعليمية وتوجه فوراً إلى طوارئ أقرب مستشفى.
+            </p>
+          </div>
+        </aside>
+      </div>
     </div>
   );
 }

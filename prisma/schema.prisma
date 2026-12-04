@@ -1,0 +1,263 @@
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum AcademicYear {
+  YEAR_4
+  YEAR_5
+}
+
+enum ClinicalCategory {
+  Y4_EXTRACTION
+  Y4_OPERATIVE
+  Y4_SCALING
+  Y4_PROSTHO_PARTIAL
+  Y5_EXTRACTION
+  Y5_OPERATIVE_ENDO
+  Y5_PERIO_DEEP
+  Y5_ORAL_MEDICINE
+  Y5_PROSTHO_COMPLETE
+  Y5_PEDO
+  Y5_PREVENTION
+  Y5_ORTHO_EXCLUDED
+}
+
+enum ToothRegion {
+  ANTERIOR
+  POSTERIOR
+  FULL_ARCH
+  ORAL_MUCOSA
+  PEDIATRIC
+  UNKNOWN
+}
+
+enum VerificationStatus {
+  PENDING
+  VERIFIED
+  REJECTED
+}
+
+enum ClinicalEligibility {
+  PENDING_SCREENING
+  INDICATED
+  NON_INDICATED
+  EMERGENCY_REFERRED
+}
+
+enum AppointmentType {
+  SCREENING
+  TREATMENT_SESSION
+}
+
+enum AppointmentStatus {
+  SCHEDULED
+  CONFIRMED
+  COMPLETED
+  CANCELLED_BY_PATIENT
+  CANCELLED_BY_STUDENT
+  NO_SHOW
+  REROUTED
+}
+
+enum WaitlistStatus {
+  WAITING
+  PROMOTED
+  EXPIRED
+  CANCELLED
+}
+
+enum AgentStepType {
+  REASONING
+  SAFETY_GATE
+  TOOL_CALL
+  TOOL_RESULT
+  AUTO_BACKFILL
+  CLINICAL_OVERRIDE
+  HITL_REVIEW
+}
+
+model Clinic {
+  id               String          @id @default(cuid())
+  nameAr           String
+  nameEn           String
+  universityAr     String
+  districtAr       String
+  addressAr        String
+  preventionMaxAge Int             @default(25)
+  createdAt        DateTime        @default(now())
+  students         DentalStudent[]
+}
+
+model DentalStudent {
+  id                 String               @id @default(cuid())
+  fullName           String
+  phone              String
+  universityIdNo     String               @unique
+  idCardImageUrl     String?              @db.Text
+  year               AcademicYear
+  groupName          String
+  verificationStatus VerificationStatus   @default(PENDING)
+  clinicId           String
+  createdAt          DateTime             @default(now())
+
+  clinic       Clinic               @relation(fields: [clinicId], references: [id], onDelete: Cascade)
+  shifts       StudentShift[]
+  requirements StudentRequirement[]
+  appointments Appointment[]
+
+  @@index([clinicId])
+  @@index([verificationStatus])
+}
+
+model StudentShift {
+  id                  String           @id @default(cuid())
+  studentId           String
+  category            ClinicalCategory
+  dayOfWeek           Int
+  dayLabelAr          String
+  startTime           String
+  endTime             String
+  maxPatientsPerShift Int              @default(2)
+  isActive            Boolean          @default(true)
+
+  student      DentalStudent @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  appointments Appointment[]
+
+  @@index([studentId])
+  @@index([category, isActive])
+}
+
+model StudentRequirement {
+  id             String           @id @default(cuid())
+  studentId      String
+  category       ClinicalCategory
+  requiredCount  Int
+  completedCount Int              @default(0)
+
+  student DentalStudent @relation(fields: [studentId], references: [id], onDelete: Cascade)
+
+  @@unique([studentId, category])
+}
+
+model Patient {
+  id                String   @id @default(cuid())
+  fullName          String
+  phone             String   @unique
+  age               Int
+  districtAr        String
+  chronicConditions String?
+  reliabilityScore  Int      @default(100)
+  completedVisits   Int      @default(0)
+  cancelledCount    Int      @default(0)
+  noShowCount       Int      @default(0)
+  createdAt         DateTime @default(now())
+
+  triageCases     TriageCase[]
+  appointments    Appointment[]
+  waitlistEntries WaitlistEntry[]
+}
+
+model TriageCase {
+  id                    String              @id @default(cuid())
+  patientId             String
+  rawComplaint          String              @db.Text
+  suspectedCategory     ClinicalCategory
+  toothRegion           ToothRegion         @default(UNKNOWN)
+  isChild               Boolean             @default(false)
+  isEmergencyRedFlag    Boolean             @default(false)
+  imageBase64           String?             @db.Text
+  xrayBase64            String?             @db.Text
+  aiVisionSummary       String?             @db.Text
+  eligibility           ClinicalEligibility @default(PENDING_SCREENING)
+  needsHitlReview       Boolean             @default(false)
+  reviewerNotes         String?             @db.Text
+  estimatedSessions     Int                 @default(1)
+  multiSessionCommitted Boolean             @default(false)
+  createdAt             DateTime            @default(now())
+  updatedAt             DateTime            @updatedAt
+
+  patient         Patient         @relation(fields: [patientId], references: [id], onDelete: Cascade)
+  appointments    Appointment[]
+  waitlistEntries WaitlistEntry[]
+  agentLogs       AgentLog[]
+
+  @@index([patientId])
+  @@index([needsHitlReview])
+  @@index([suspectedCategory])
+}
+
+model Appointment {
+  id                   String            @id @default(cuid())
+  triageCaseId         String
+  patientId            String
+  studentId            String
+  shiftId              String
+  appointmentType      AppointmentType   @default(SCREENING)
+  sessionNumber        Int               @default(1)
+  totalPlannedSessions Int               @default(1)
+  scheduledDate        DateTime
+  status               AppointmentStatus @default(SCHEDULED)
+  cancellationReason   String?
+  notifiedAt           DateTime?
+  createdAt            DateTime          @default(now())
+  updatedAt            DateTime          @updatedAt
+
+  triageCase TriageCase    @relation(fields: [triageCaseId], references: [id], onDelete: Cascade)
+  patient    Patient       @relation(fields: [patientId], references: [id], onDelete: Cascade)
+  student    DentalStudent @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  shift      StudentShift  @relation(fields: [shiftId], references: [id], onDelete: Cascade)
+
+  @@index([studentId, shiftId, scheduledDate])
+  @@index([status])
+}
+
+model WaitlistEntry {
+  id                    String           @id @default(cuid())
+  triageCaseId          String
+  patientId             String
+  targetCategory        ClinicalCategory
+  preferredDistrictAr   String
+  priorityScore         Float
+  status                WaitlistStatus   @default(WAITING)
+  promotedAppointmentId String?
+  createdAt             DateTime         @default(now())
+  updatedAt             DateTime         @updatedAt
+
+  triageCase TriageCase @relation(fields: [triageCaseId], references: [id], onDelete: Cascade)
+  patient    Patient    @relation(fields: [patientId], references: [id], onDelete: Cascade)
+
+  @@index([targetCategory, status, priorityScore])
+}
+
+model AgentLog {
+  id           String        @id @default(cuid())
+  sessionId    String?
+  triageCaseId String?
+  stepType     AgentStepType
+  toolName     String?
+  summaryAr    String        @db.Text
+  payloadJson  String        @db.Text
+  latencyMs    Int?
+  createdAt    DateTime      @default(now())
+
+  triageCase TriageCase? @relation(fields: [triageCaseId], references: [id], onDelete: SetNull)
+
+  @@index([createdAt])
+  @@index([sessionId])
+}
+
+model ChatSession {
+  id                 String   @id @default(cuid())
+  patientId          String?
+  triageCaseId       String?
+  messagesJson       String   @db.Text
+  collectedStateJson String   @db.Text
+  status             String   @default("ACTIVE")
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+}
