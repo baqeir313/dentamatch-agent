@@ -6,10 +6,17 @@ import {
   Calendar,
   CheckCircle2,
   Clock,
+  FlaskConical,
+  Lock,
+  MapPin,
+  MessageCircle,
+  PhoneCall,
   Plus,
   RefreshCw,
   ShieldCheck,
+  UserCheck,
   UserPlus,
+  Users,
   X,
   Zap,
 } from "lucide-react";
@@ -54,6 +61,11 @@ interface StudentAppointmentItem {
   scheduledDate: string;
   status: string;
   cancellationReason: string | null;
+  gateArrivedAt: string | null;
+  humanEscalationRequired: boolean;
+  labRedoCount: number;
+  lastLabRedoReason: string | null;
+  backfillTierUsed: string | null;
   patient: {
     id: string;
     fullName: string;
@@ -61,11 +73,14 @@ interface StudentAppointmentItem {
     age: number;
     districtAr: string;
     reliabilityScore: number;
+    isMultiClinic: boolean;
+    additionalNeedsAr: string | null;
   };
   shift: ShiftItem;
   triageCase: {
     id: string;
     rawComplaint: string;
+    clinicalSummaryAr: string | null;
     suspectedCategory: string;
     aiVisionSummary: string | null;
     imageBase64: string | null;
@@ -83,16 +98,53 @@ interface StudentRecord {
   year: "YEAR_4" | "YEAR_5";
   groupName: string;
   verificationStatus: "PENDING" | "VERIFIED" | "REJECTED";
+  showPhoneToConfirmedPatients: boolean;
   clinic: ClinicItem;
   shifts: ShiftItem[];
   requirements: RequirementItem[];
   appointments: StudentAppointmentItem[];
 }
 
+function buildWhatsAppHref(phone: string, patientName: string, dayLabel: string, startTime: string): string {
+  const digits = phone.replace(/\D/g, "");
+  const intl = digits.startsWith("0") ? `964${digits.slice(1)}` : digits;
+  const text = encodeURIComponent(
+    `مرحباً ${patientName}، تذكير بموعد الفحص المبدئي المجاني في العيادة التعليمية يوم ${dayLabel} الساعة ${startTime} صباحاً. يرجى الحضور قبل الموعد بـ 10 دقائق والضغط على زر "وصلت للبوابة" عند وصولك.`
+  );
+  return `https://wa.me/${intl}?text=${text}`;
+}
+
+async function compressIdImage(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error("تعذّرت قراءة صورة الهوية"));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error("صيغة صورة غير مدعومة"));
+      img.onload = () => {
+        const maxWidth = 800;
+        const scale = img.width > maxWidth ? maxWidth / img.width : 1;
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.max(1, Math.round(img.width * scale));
+        canvas.height = Math.max(1, Math.round(img.height * scale));
+        const ctx = canvas.getContext("2d");
+        if (!ctx) return reject(new Error("Canvas غير متاح"));
+        ctx.fillStyle = "#FFFFFF";
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        resolve(canvas.toDataURL("image/jpeg", 0.72));
+      };
+      img.src = String(reader.result);
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
 export default function StudentDashboardPage() {
   const [students, setStudents] = useState<StudentRecord[]>([]);
   const [clinics, setClinics] = useState<ClinicItem[]>([]);
   const [selectedStudentId, setSelectedStudentId] = useState<string>("");
+  const [caseTab, setCaseTab] = useState<"screening" | "treatment">("screening");
   const [loading, setLoading] = useState<boolean>(true);
   const [actionBusy, setActionBusy] = useState<string | null>(null);
   const [banner, setBanner] = useState<{
@@ -101,13 +153,22 @@ export default function StudentDashboardPage() {
     detail: string;
   } | null>(null);
 
-  // Clinical Override Modal state
+  // Clinical Override Modal
   const [overrideTarget, setOverrideTarget] = useState<StudentAppointmentItem | null>(null);
   const [overrideMode, setOverrideMode] = useState<"NON_INDICATED" | "REROUTE">("REROUTE");
   const [overrideCategory, setOverrideCategory] = useState<string>("Y4_OPERATIVE");
   const [overrideNotes, setOverrideNotes] = useState<string>("");
 
-  // Register Student Modal state
+  // Walk-in / Plus-One Modal
+  const [showWalkinModal, setShowWalkinModal] = useState<boolean>(false);
+  const [walkinForm, setWalkinForm] = useState({
+    sourceType: "COMPANION_PLUS_ONE" as "COMPANION_PLUS_ONE" | "RADIOLOGY_WALKIN",
+    category: "Y4_OPERATIVE",
+    guestName: "",
+    notes: "",
+  });
+
+  // Register Student Modal
   const [showRegisterModal, setShowRegisterModal] = useState<boolean>(false);
   const [regForm, setRegForm] = useState({
     fullName: "",
@@ -119,7 +180,7 @@ export default function StudentDashboardPage() {
     category: "Y5_OPERATIVE_ENDO",
     dayOfWeek: 1,
     startTime: "08:30",
-    endTime: "12:00",
+    endTime: "11:00",
     maxPatientsPerShift: 2,
     requiredCount: 6,
     idCardImageUrl: "",
@@ -164,6 +225,43 @@ export default function StudentDashboardPage() {
   const currentStudent =
     students.find((s) => s.id === selectedStudentId) ?? students[0] ?? null;
 
+  const screeningAppointments = (currentStudent?.appointments ?? []).filter(
+    (a) => a.status !== "IN_TREATMENT"
+  );
+  const activeTreatmentAppointments = (currentStudent?.appointments ?? []).filter(
+    (a) => a.status === "IN_TREATMENT"
+  );
+
+  const handleTogglePrivacy = async () => {
+    if (!currentStudent) return;
+    setActionBusy("privacy");
+    try {
+      const nextVal = !currentStudent.showPhoneToConfirmedPatients;
+      const res = await fetch(`/api/students/${currentStudent.id}/privacy`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ showPhoneToConfirmedPatients: nextVal }),
+      });
+      if (!res.ok) throw new Error("فشل تحديث إعداد الخصوصية");
+      setBanner({
+        type: "success",
+        title: "تم تحديث إعداد خصوصية رقم الهاتف",
+        detail: nextVal
+          ? "سيظهر رقم هاتفك فقط للمرضى المثبّتين بعد تأكيد الحجز."
+          : "رقم هاتفك مخفي الآن عن جميع المرضى (التواصل يتم عبر تنبيهات البوابة فقط).",
+      });
+      await loadData();
+    } catch (err) {
+      setBanner({
+        type: "error",
+        title: "تعذّر تحديث الخصوصية",
+        detail: err instanceof Error ? err.message : "خطأ غير متوقع",
+      });
+    } finally {
+      setActionBusy(null);
+    }
+  };
+
   const handleConfirmIndicated = async (apptId: string) => {
     setActionBusy(apptId);
     setBanner(null);
@@ -173,21 +271,64 @@ export default function StudentDashboardPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           decision: "INDICATED",
-          reviewerNotes: "تم فحص الحالة واعتماد صلاحيتها (Indicated) من قبل المشرف السريري.",
+          reviewerNotes: "تم اعتماد صلاحية الحالة (Indicated) ونقلها إلى العلاج الفعلي.",
         }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "فشل التأكيد");
       setBanner({
         type: "success",
-        title: "تم اعتماد الحالة (Indicated) وتحديث رصيد التخرج",
+        title: "تم اعتماد الصلاحية وبدء خطة العلاج (IN_TREATMENT)",
+        detail: data.summaryAr,
+      });
+      setCaseTab("treatment");
+      await loadData();
+    } catch (err) {
+      setBanner({
+        type: "error",
+        title: "تعذّر تأكيد الحالة",
+        detail: err instanceof Error ? err.message : "خطأ غير متوقع",
+      });
+    } finally {
+      setActionBusy(null);
+    }
+  };
+
+  const handleSessionAction = async (
+    apptId: string,
+    mode: "NEXT_SESSION" | "LAB_REDO" | "COMPLETE_TREATMENT"
+  ) => {
+    setActionBusy(apptId);
+    setBanner(null);
+    try {
+      const res = await fetch(`/api/appointments/${apptId}/session`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          mode,
+          reason:
+            mode === "LAB_REDO"
+              ? "إعادة طبعة / تعديل عمل المختبر (+7 أيام على نفس الشفت الثابت)"
+              : undefined,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "فشل تحديث الجلسة");
+      setBanner({
+        type: mode === "LAB_REDO" ? "warning" : "success",
+        title:
+          mode === "COMPLETE_TREATMENT"
+            ? "تم إتمام العلاج بالكامل واحتساب (+1) في متطلبات التخرج!"
+            : mode === "LAB_REDO"
+            ? "تم تسجيل إعادة الجلسة / خطأ مختبر (Lab Redo +7 أيام)"
+            : "تمت جدولة الجلسة العلاجية القادمة بنجاح",
         detail: data.summaryAr,
       });
       await loadData();
     } catch (err) {
       setBanner({
         type: "error",
-        title: "تعذّر تأكيد الحالة",
+        title: "تعذّر تحديث الجلسة",
         detail: err instanceof Error ? err.message : "خطأ غير متوقع",
       });
     } finally {
@@ -204,7 +345,8 @@ export default function StudentDashboardPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           cancelledBy: "PATIENT",
-          reason: "اعتذار المريض قبل بدء الشفت الأكاديمي",
+          backfillMode: "PRE_SHIFT_EXTERNAL",
+          reason: "اعتذار / غياب المريض عن الشفت الأكاديمي",
         }),
       });
       const data = await res.json();
@@ -214,7 +356,7 @@ export default function StudentDashboardPage() {
         title: data.promoted
           ? `تم التعويض التلقائي الفوري للكرسي خلال ${data.latencyMs}ms (Auto-Backfill)`
           : "تم إلغاء الموعد وتحرير الكرسي",
-        detail: `${data.notificationAr} (تم خصم ${Math.abs(data.reliabilityDelta)} نقطة من موثوقية المريض المعتذر لتصبح ${data.previousPatientNewReliability}%).`,
+        detail: `${data.notificationAr} (موثوقية المريض المعتذر أصبحت ${data.previousPatientNewReliability}%).`,
       });
       await loadData();
     } catch (err) {
@@ -251,10 +393,11 @@ export default function StudentDashboardPage() {
       if (!res.ok) throw new Error(data.error || "فشل التجاوز السريري");
       setBanner({
         type: "success",
-        title:
-          overrideMode === "REROUTE"
-            ? "تم تنفيذ إعادة التوجيه السريري وتعويض الكرسي (Clinical Override)"
-            : "تم تسجيل عدم المطابقة (Non-Indicated) وتفعيل التعويض التلقائي",
+        title: data.sameDayCrossStageHandoff
+          ? "تحويل فوري بنفس اليوم بين المراحل (Y5 → Y4 Same-Day Handoff)!"
+          : overrideMode === "REROUTE"
+          ? "تم تنفيذ إعادة التوجيه السريري وتعويض الكرسي"
+          : "تم تسجيل عدم المطابقة (Non-Indicated) وتفعيل التعويض التلقائي",
         detail: data.summaryAr,
       });
       setOverrideTarget(null);
@@ -271,11 +414,58 @@ export default function StudentDashboardPage() {
     }
   };
 
+  const handleSubmitWalkin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!currentStudent) return;
+    setActionBusy("walkin");
+    setBanner(null);
+    try {
+      const res = await fetch("/api/walkin", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          clinicId: currentStudent.clinic.id,
+          category: walkinForm.category,
+          sourceType: walkinForm.sourceType,
+          guestName: walkinForm.guestName.trim() || undefined,
+          notes: walkinForm.notes.trim() || undefined,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "تعذّر تحويل المراجع الحاضر");
+      setShowWalkinModal(false);
+      setWalkinForm((prev) => ({ ...prev, guestName: "", notes: "" }));
+      setBanner({
+        type: "success",
+        title: `تم التحويل الفوري بنجاح إلى الزميل ${data.matchedStudentName} (${data.latencyMs}ms)`,
+        detail: data.summaryAr,
+      });
+      await loadData();
+    } catch (err) {
+      setBanner({
+        type: "error",
+        title: "تعذّر تحويل المراجع الحاضر",
+        detail: err instanceof Error ? err.message : "خطأ غير متوقع",
+      });
+    } finally {
+      setActionBusy(null);
+    }
+  };
+
   const handleRegisterStudent = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!regForm.idCardImageUrl) {
+      setBanner({
+        type: "error",
+        title: "صورة الهوية الجامعية مطلوبة",
+        detail: "يرجى رفع صورة واضحة للهوية الجامعية لإرسال الطلب إلى عمادة الكلية للتوثيق.",
+      });
+      return;
+    }
     setActionBusy("register");
     try {
-      const dayObj = DAYS_AR.find((d) => d.dayOfWeek === Number(regForm.dayOfWeek)) ?? DAYS_AR[1];
+      const dayObj =
+        DAYS_AR.find((d) => d.dayOfWeek === Number(regForm.dayOfWeek)) ?? DAYS_AR[1];
       const res = await fetch("/api/students", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -286,7 +476,7 @@ export default function StudentDashboardPage() {
           year: regForm.year,
           groupName: regForm.groupName,
           clinicId: regForm.clinicId,
-          idCardImageUrl: regForm.idCardImageUrl || null,
+          idCardImageUrl: regForm.idCardImageUrl,
           shifts: [
             {
               category: regForm.category,
@@ -318,8 +508,8 @@ export default function StudentDashboardPage() {
       }));
       setBanner({
         type: "success",
-        title: "تم تسجيل الطالب بنجاح (بانتظار توثيق الهوية الجامعية)",
-        detail: `أُضيف الطالب ${data.student.fullName} إلى طابور التوثيق في صفحة الكلية (/admin).`,
+        title: "تم تسجيل الطالب وإرسال صورة الهوية الجامعية للتوثيق (PENDING)",
+        detail: `أُضيف الطالب ${data.student.fullName} إلى تبويب توثيق الهويات في لوحة الكلية (/admin).`,
       });
       await loadData();
       setSelectedStudentId(data.student.id);
@@ -334,26 +524,36 @@ export default function StudentDashboardPage() {
     }
   };
 
-  const handleIdFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleIdFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      setRegForm((prev) => ({ ...prev, idCardImageUrl: String(reader.result) }));
-    };
-    reader.readAsDataURL(file);
+    try {
+      const compressed = await compressIdImage(file);
+      setRegForm((prev) => ({ ...prev, idCardImageUrl: compressed }));
+    } catch {
+      setBanner({
+        type: "error",
+        title: "تعذّرت قراءة صورة الهوية",
+        detail: "يرجى اختيار صورة بصيغة JPG أو PNG.",
+      });
+    }
   };
 
   return (
     <div className="max-w-[1440px] mx-auto px-4 sm:px-6 py-6 space-y-6">
       {/* Top Bar */}
-      <div className="border-b border-slate-900 pb-4 flex flex-col lg:flex-row lg:items-end justify-between gap-4">
+      <div className="border-b border-slate-900 pb-4 flex flex-col xl:flex-row xl:items-end justify-between gap-4">
         <div>
-          <div className="text-[11px] font-bold tracking-wider uppercase text-[#0D6E6E] mb-1">
-            لوحة طالب طب الأسنان — المرحلتين الرابعة والخامسة
+          <div className="flex flex-wrap items-center gap-2 mb-1">
+            <span className="text-[11px] font-bold tracking-wider uppercase text-[#0D6E6E]">
+              لوحة طالب طب الأسنان — المرحلتين الرابعة والخامسة
+            </span>
+            <span className="px-2 py-0.5 text-[10px] font-extrabold bg-[#B45309] text-white border border-slate-900 rounded-none">
+              وضع العرض التجريبي (Demo Mode)
+            </span>
           </div>
           <h1 className="text-2xl sm:text-3xl font-extrabold text-[#0F172A]">
-            إدارة متطلبات التخرج، الشفتات الثابتة، والقرار السريري
+            متطلبات التخرج، الشفتات الثابتة، وامتصاص الغياب
           </h1>
         </div>
 
@@ -361,7 +561,7 @@ export default function StudentDashboardPage() {
           <select
             value={selectedStudentId}
             onChange={(e) => setSelectedStudentId(e.target.value)}
-            className="px-3 py-2 text-sm font-semibold bg-white border border-slate-900 rounded-none min-w-[260px]"
+            className="px-3 py-2 text-sm font-semibold bg-white border border-slate-900 rounded-none min-w-[240px]"
           >
             {students.map((s) => (
               <option key={s.id} value={s.id}>
@@ -373,20 +573,29 @@ export default function StudentDashboardPage() {
 
           <button
             type="button"
-            onClick={() => void loadData()}
-            className="p-2.5 bg-white border border-slate-300 hover:border-slate-900 rounded-none"
-            title="تحديث البيانات"
+            onClick={() => setShowWalkinModal(true)}
+            className="px-3.5 py-2 text-xs font-extrabold bg-[#0F172A] hover:bg-[#0D6E6E] text-white border border-slate-900 flex items-center gap-1.5 rounded-none"
           >
-            <RefreshCw className="w-4 h-4" />
+            <Users className="w-4 h-4" />
+            <span>تحويل مراجع حاضر الآن (مرافق / أشعة)</span>
           </button>
 
           <button
             type="button"
             onClick={() => setShowRegisterModal(true)}
-            className="px-4 py-2 text-xs sm:text-sm font-bold bg-[#0D6E6E] hover:bg-[#095454] text-white border border-slate-900 flex items-center gap-1.5 rounded-none"
+            className="px-3.5 py-2 text-xs font-bold bg-[#0D6E6E] hover:bg-[#095454] text-white border border-slate-900 flex items-center gap-1.5 rounded-none"
           >
             <UserPlus className="w-4 h-4" />
             <span>تسجيل طالب جديد</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => void loadData()}
+            className="p-2.5 bg-white border border-slate-300 hover:border-slate-900 rounded-none"
+            title="تحديث البيانات"
+          >
+            <RefreshCw className="w-4 h-4" />
           </button>
         </div>
       </div>
@@ -413,11 +622,7 @@ export default function StudentDashboardPage() {
             </div>
             <p className="text-xs text-slate-700 leading-relaxed">{banner.detail}</p>
           </div>
-          <button
-            type="button"
-            onClick={() => setBanner(null)}
-            className="p-1 hover:bg-slate-200"
-          >
+          <button type="button" onClick={() => setBanner(null)} className="p-1 hover:bg-slate-200">
             <X className="w-4 h-4" />
           </button>
         </div>
@@ -425,11 +630,11 @@ export default function StudentDashboardPage() {
 
       {loading || !currentStudent ? (
         <div className="bg-white border border-slate-300 p-10 text-center text-sm text-slate-500">
-          جارٍ تحميل لوحة الطالب من قاعدة بيانات Neon...
+          جارٍ تحميل لوحة الطالب من Neon PostgreSQL...
         </div>
       ) : (
         <div className="space-y-6">
-          {/* Student Profile Header Strip */}
+          {/* Student Profile Header Strip + Privacy Toggle */}
           <div className="bg-white border border-slate-900 p-4 flex flex-wrap items-center justify-between gap-4">
             <div className="space-y-1">
               <div className="flex flex-wrap items-center gap-2.5">
@@ -456,21 +661,40 @@ export default function StudentDashboardPage() {
                 <span>الهوية الجامعية: <strong>{currentStudent.universityIdNo}</strong></span>
                 <span>{currentStudent.groupName}</span>
                 <span>{currentStudent.clinic.nameAr} ({currentStudent.clinic.districtAr})</span>
-                <span>الهاتف: {currentStudent.phone}</span>
               </div>
             </div>
-            <div className="flex items-center gap-2 text-xs text-slate-600 border border-slate-300 px-3 py-2 bg-[#F8F9FA]">
-              <ShieldCheck className="w-4 h-4 text-[#0D6E6E]" />
-              <span>مطابقة تلقائية للشفتات الثابتة فقط</span>
+
+            <div className="flex flex-wrap items-center gap-3">
+              <button
+                type="button"
+                disabled={actionBusy === "privacy"}
+                onClick={() => void handleTogglePrivacy()}
+                className={`px-3 py-2 text-xs font-bold border flex items-center gap-2 rounded-none transition-colors ${
+                  currentStudent.showPhoneToConfirmedPatients
+                    ? "bg-[#0D6E6E]/10 text-[#0D6E6E] border-[#0D6E6E]"
+                    : "bg-[#F8F9FA] text-slate-800 border-slate-900"
+                }`}
+              >
+                <Lock className="w-3.5 h-3.5" />
+                <span>
+                  إظهار رقمي للمرضى المثبّتين فقط:{" "}
+                  <strong>{currentStudent.showPhoneToConfirmedPatients ? "مفعّل" : "مخفي"}</strong>
+                </span>
+              </button>
+
+              <div className="flex items-center gap-1.5 text-xs text-slate-600 border border-slate-300 px-3 py-2 bg-[#F8F9FA]">
+                <ShieldCheck className="w-4 h-4 text-[#0D6E6E]" />
+                <span>شفتات ثابتة 08:30</span>
+              </div>
             </div>
           </div>
 
           {/* Requirements Grid + Fixed Shifts Table */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-            {/* Graduation Requirements Grid */}
             <div className="lg:col-span-5 bg-white border border-slate-900">
-              <div className="px-4 py-3 border-b border-slate-900 bg-[#0F172A] text-white text-sm font-bold">
-                متطلبات التخرج السريرية (Graduation Quotas)
+              <div className="px-4 py-3 border-b border-slate-900 bg-[#0F172A] text-white text-sm font-bold flex items-center justify-between">
+                <span>متطلبات التخرج السريرية</span>
+                <span className="text-[10px] font-mono text-slate-300">+1 ONLY ON COMPLETE</span>
               </div>
               <div className="p-4 space-y-4">
                 {currentStudent.requirements.map((req) => {
@@ -487,10 +711,7 @@ export default function StudentDashboardPage() {
                         </span>
                       </div>
                       <div className="w-full h-2.5 bg-slate-200 border border-slate-300">
-                        <div
-                          className="h-full bg-[#0D6E6E] transition-all"
-                          style={{ width: `${pct}%` }}
-                        />
+                        <div className="h-full bg-[#0D6E6E] transition-all" style={{ width: `${pct}%` }} />
                       </div>
                     </div>
                   );
@@ -498,10 +719,9 @@ export default function StudentDashboardPage() {
               </div>
             </div>
 
-            {/* Fixed Clinic Shifts Table */}
             <div className="lg:col-span-7 bg-white border border-slate-900">
               <div className="px-4 py-3 border-b border-slate-900 bg-[#0F172A] text-white text-sm font-bold flex items-center justify-between">
-                <span>الشفتات الأكاديمية الثابتة (Fixed Non-Negotiable Shifts)</span>
+                <span>الشفتات الأكاديمية الثابتة (Fixed Academic Shifts)</span>
                 <Clock className="w-4 h-4" />
               </div>
               <div className="overflow-x-auto">
@@ -541,143 +761,333 @@ export default function StudentDashboardPage() {
             </div>
           </div>
 
-          {/* Upcoming Appointments & Clinical Actions */}
+          {/* Separated 2-Tab Student Cases Console */}
           <div className="bg-white border border-slate-900">
-            <div className="px-4 py-3 border-b border-slate-900 bg-[#0F172A] text-white flex items-center justify-between">
-              <div className="flex items-center gap-2 text-sm font-bold">
-                <Calendar className="w-4 h-4" />
-                <span>المواعيد والإجراءات السريرية الحية ({currentStudent.appointments.length})</span>
+            <div className="flex flex-wrap items-center justify-between border-b border-slate-900 bg-[#0F172A] text-white">
+              <div className="flex">
+                <button
+                  type="button"
+                  onClick={() => setCaseTab("screening")}
+                  className={`px-4 py-3 text-xs sm:text-sm font-bold flex items-center gap-2 border-l border-slate-700 ${
+                    caseTab === "screening"
+                      ? "bg-[#0D6E6E] text-white"
+                      : "bg-[#0F172A] text-slate-300 hover:text-white"
+                  }`}
+                >
+                  <Calendar className="w-4 h-4" />
+                  <span>مواعيد الفحص المبدئي (Screening)</span>
+                  <span className="px-1.5 py-0.5 text-[10px] bg-white text-[#0F172A] tabular-nums">
+                    {screeningAppointments.length}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setCaseTab("treatment")}
+                  className={`px-4 py-3 text-xs sm:text-sm font-bold flex items-center gap-2 border-l border-slate-700 ${
+                    caseTab === "treatment"
+                      ? "bg-[#0D6E6E] text-white"
+                      : "bg-[#0F172A] text-slate-300 hover:text-white"
+                  }`}
+                >
+                  <FlaskConical className="w-4 h-4" />
+                  <span>الحالات قيد العلاج (Active Multi-Session)</span>
+                  <span className="px-1.5 py-0.5 text-[10px] bg-amber-400 text-slate-950 tabular-nums">
+                    {activeTreatmentAppointments.length}
+                  </span>
+                </button>
               </div>
-              <span className="text-[11px] text-slate-300">
-                بروتوكول المرحلتين: فحص مبدئي ← Indicated أو إعادة توجيه أو تعويض فوري
-              </span>
             </div>
 
-            {currentStudent.appointments.length === 0 ? (
-              <div className="p-8 text-center text-xs text-slate-500">
-                لا توجد مواعيد مسجلة لهذا الطالب حالياً. اختر الطالب "علي حسن الكعبي" أو "مصطفى طارق الجبوري" لمعاينة المواعيد النشطة.
-              </div>
-            ) : (
-              <div className="divide-y divide-slate-300">
-                {currentStudent.appointments.map((appt) => {
-                  const isActive =
-                    appt.status === "SCHEDULED" || appt.status === "CONFIRMED";
-                  return (
-                    <div key={appt.id} className="p-4 space-y-3">
-                      <div className="flex flex-wrap items-start justify-between gap-3">
-                        <div className="space-y-1">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="font-extrabold text-base text-[#0F172A]">
-                              {appt.patient.fullName}
-                            </span>
-                            <span className="px-2 py-0.5 text-[11px] font-bold border border-slate-900 bg-slate-100 tabular-nums">
-                              الموثوقية: {appt.patient.reliabilityScore}%
-                            </span>
-                            <span
-                              className={`px-2 py-0.5 text-[11px] font-bold border ${
-                                appt.status === "COMPLETED"
-                                  ? "bg-[#0D6E6E] text-white border-[#0D6E6E]"
-                                  : appt.status === "CONFIRMED" || appt.status === "SCHEDULED"
-                                  ? "bg-[#0D6E6E]/10 text-[#0D6E6E] border-[#0D6E6E]"
-                                  : "bg-[#B91C1C]/10 text-[#B91C1C] border-[#B91C1C]"
-                              }`}
-                            >
-                              {APPOINTMENT_STATUS_AR[appt.status] ?? appt.status}
-                            </span>
-                            <span className="px-2 py-0.5 text-[11px] font-semibold bg-slate-50 border border-slate-300 tabular-nums">
-                              {appt.appointmentType === "SCREENING"
-                                ? "زيارة فحص مبدئي"
-                                : `جلسة علاجية ${appt.sessionNumber}/${appt.totalPlannedSessions}`}
-                            </span>
+            {/* TAB A: SCREENING APPOINTMENTS */}
+            {caseTab === "screening" && (
+              <>
+                {screeningAppointments.length === 0 ? (
+                  <div className="p-8 text-center text-xs text-slate-500">
+                    لا توجد مواعيد فحص مبدئي لهذا الطالب حالياً.
+                  </div>
+                ) : (
+                  <div className="divide-y divide-slate-300">
+                    {screeningAppointments.map((appt) => {
+                      const isActive =
+                        appt.status === "SCHEDULED" || appt.status === "CONFIRMED";
+                      return (
+                        <div key={appt.id} className="p-4 space-y-3">
+                          {/* AI-First -> Human Escalation Banner */}
+                          {isActive && appt.humanEscalationRequired && (
+                            <div className="p-2.5 bg-amber-50 border-2 border-[#B45309] flex flex-wrap items-center justify-between gap-2 text-xs">
+                              <div className="flex items-center gap-2 font-bold text-[#B45309]">
+                                <AlertTriangle className="w-4 h-4 shrink-0" />
+                                <span>
+                                  تصعيد بشري مطلوب (AI-First → Human): لم يؤكد المريض تذكير الحضور منذ أكثر من ساعتين — يُنصح بالتواصل المباشر!
+                                </span>
+                              </div>
+                              <div className="flex items-center gap-1.5">
+                                <a
+                                  href={`tel:${appt.patient.phone}`}
+                                  className="px-2.5 py-1 bg-[#0F172A] text-white font-bold flex items-center gap-1 rounded-none"
+                                >
+                                  <PhoneCall className="w-3.5 h-3.5" />
+                                  <span>اتصال مباشر</span>
+                                </a>
+                                <a
+                                  href={buildWhatsAppHref(
+                                    appt.patient.phone,
+                                    appt.patient.fullName,
+                                    appt.shift.dayLabelAr,
+                                    appt.shift.startTime
+                                  )}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="px-2.5 py-1 bg-emerald-700 text-white font-bold flex items-center gap-1 rounded-none"
+                                >
+                                  <MessageCircle className="w-3.5 h-3.5" />
+                                  <span>تذكير واتساب</span>
+                                </a>
+                              </div>
+                            </div>
+                          )}
+
+                          <div className="flex flex-wrap items-start justify-between gap-3">
+                            <div className="space-y-1">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="font-extrabold text-base text-[#0F172A]">
+                                  {appt.patient.fullName}
+                                </span>
+
+                                {appt.gateArrivedAt && (
+                                  <span className="px-2 py-0.5 text-[11px] font-extrabold bg-emerald-600 text-white border border-slate-900 flex items-center gap-1">
+                                    <MapPin className="w-3 h-3" />
+                                    <span>وصل للبوابة! انزل لتسجيل اسمه بالأمنية</span>
+                                  </span>
+                                )}
+
+                                {appt.patient.isMultiClinic && (
+                                  <span className="px-2 py-0.5 text-[10px] font-bold bg-sky-100 text-sky-900 border border-sky-700">
+                                    Multi-Clinic (يغطي أكثر من متطلب)
+                                  </span>
+                                )}
+
+                                <span className="px-2 py-0.5 text-[11px] font-bold border border-slate-900 bg-slate-100 tabular-nums">
+                                  الموثوقية: {appt.patient.reliabilityScore}%
+                                </span>
+
+                                <span
+                                  className={`px-2 py-0.5 text-[11px] font-bold border ${
+                                    appt.status === "COMPLETED"
+                                      ? "bg-[#0D6E6E] text-white border-[#0D6E6E]"
+                                      : isActive
+                                      ? "bg-[#0D6E6E]/10 text-[#0D6E6E] border-[#0D6E6E]"
+                                      : "bg-[#B91C1C]/10 text-[#B91C1C] border-[#B91C1C]"
+                                  }`}
+                                >
+                                  {APPOINTMENT_STATUS_AR[appt.status] ?? appt.status}
+                                </span>
+                              </div>
+
+                              <div className="text-xs text-slate-600 flex flex-wrap gap-3 tabular-nums">
+                                <span>العمر: {appt.patient.age} سنة</span>
+                                <span>المنطقة: {appt.patient.districtAr}</span>
+                                <span>الهاتف: {appt.patient.phone}</span>
+                                <span>
+                                  الشفت: {appt.shift.dayLabelAr} {appt.shift.startTime}–{appt.shift.endTime} (
+                                  {appt.scheduledDate.slice(0, 10)})
+                                </span>
+                                <span>
+                                  الجلسات المتوقعة: <strong>{appt.totalPlannedSessions}</strong>
+                                </span>
+                                <span>
+                                  الصلاحية: <strong>{ELIGIBILITY_AR[appt.triageCase.eligibility] ?? appt.triageCase.eligibility}</strong>
+                                </span>
+                              </div>
+                            </div>
+
+                            {isActive && (
+                              <div className="flex flex-wrap gap-2">
+                                <button
+                                  type="button"
+                                  disabled={actionBusy === appt.id}
+                                  onClick={() => void handleConfirmIndicated(appt.id)}
+                                  className="px-3 py-2 text-xs font-bold bg-[#0D6E6E] hover:bg-[#095454] text-white border border-slate-900 flex items-center gap-1.5 rounded-none disabled:opacity-50"
+                                >
+                                  <CheckCircle2 className="w-3.5 h-3.5" />
+                                  <span>تأكيد الصلاحية (بدء العلاج)</span>
+                                </button>
+
+                                <button
+                                  type="button"
+                                  disabled={actionBusy === appt.id}
+                                  onClick={() => {
+                                    setOverrideTarget(appt);
+                                    setOverrideMode("REROUTE");
+                                    setOverrideCategory("Y4_OPERATIVE");
+                                    setOverrideNotes("");
+                                  }}
+                                  className="px-3 py-2 text-xs font-bold bg-white hover:bg-[#B45309] hover:text-white text-[#B45309] border border-[#B45309] rounded-none disabled:opacity-50"
+                                >
+                                  غير مطابقة / إعادة توجيه (Clinical Override)
+                                </button>
+
+                                <button
+                                  type="button"
+                                  disabled={actionBusy === appt.id}
+                                  onClick={() => void handleCancelAndBackfill(appt.id)}
+                                  className="px-3 py-2 text-xs font-bold bg-[#B91C1C] hover:bg-red-800 text-white border border-slate-900 rounded-none disabled:opacity-50"
+                                >
+                                  اعتذار / غياب (Auto-Backfill)
+                                </button>
+                              </div>
+                            )}
                           </div>
-                          <div className="text-xs text-slate-600 flex flex-wrap gap-3 tabular-nums">
-                            <span>العمر: {appt.patient.age} سنة</span>
-                            <span>المنطقة: {appt.patient.districtAr}</span>
-                            <span>الهاتف: {appt.patient.phone}</span>
-                            <span>
-                              الشفت: {appt.shift.dayLabelAr} {appt.shift.startTime}–{appt.shift.endTime} (
-                              {appt.scheduledDate.slice(0, 10)})
-                            </span>
-                            <span>
-                              الصلاحية: <strong>{ELIGIBILITY_AR[appt.triageCase.eligibility] ?? appt.triageCase.eligibility}</strong>
-                            </span>
+
+                          {/* Clean Clinical Summary (NO phone leaks!) + Direct Reminder Links */}
+                          <div className="bg-[#F8F9FA] border border-slate-200 p-3 text-xs space-y-1.5">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div>
+                                <strong className="text-slate-900">الملخص السريري:</strong>{" "}
+                                <span className="text-slate-700">
+                                  {appt.triageCase.clinicalSummaryAr || appt.triageCase.rawComplaint}
+                                </span>
+                              </div>
+                              {isActive && !appt.humanEscalationRequired && (
+                                <div className="flex items-center gap-1.5 shrink-0">
+                                  <a
+                                    href={`tel:${appt.patient.phone}`}
+                                    className="px-2 py-1 border border-slate-300 bg-white hover:border-slate-900 text-[11px] font-bold flex items-center gap-1"
+                                  >
+                                    <PhoneCall className="w-3 h-3" />
+                                    <span>اتصال</span>
+                                  </a>
+                                  <a
+                                    href={buildWhatsAppHref(
+                                      appt.patient.phone,
+                                      appt.patient.fullName,
+                                      appt.shift.dayLabelAr,
+                                      appt.shift.startTime
+                                    )}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    className="px-2 py-1 border border-emerald-700 bg-emerald-50 text-emerald-900 text-[11px] font-bold flex items-center gap-1"
+                                  >
+                                    <MessageCircle className="w-3 h-3" />
+                                    <span>واتساب</span>
+                                  </a>
+                                </div>
+                              )}
+                            </div>
+
+                            {appt.triageCase.aiVisionSummary && (
+                              <div className="text-[#0D6E6E]">
+                                <strong>ملخص الفرز الذكي:</strong> {appt.triageCase.aiVisionSummary}
+                              </div>
+                            )}
+
+                            {(appt.triageCase.imageBase64 || appt.triageCase.xrayBase64) && (
+                              <div className="pt-2 flex gap-2">
+                                {appt.triageCase.imageBase64 && (
+                                  /* eslint-disable-next-line @next/next/no-img-element */
+                                  <img
+                                    src={appt.triageCase.imageBase64}
+                                    alt="صورة سريرية مرفقة"
+                                    className="h-24 border border-slate-900 object-cover"
+                                  />
+                                )}
+                                {appt.triageCase.xrayBase64 && (
+                                  /* eslint-disable-next-line @next/next/no-img-element */
+                                  <img
+                                    src={appt.triageCase.xrayBase64}
+                                    alt="صورة أشعة مرفقة"
+                                    className="h-24 border border-slate-900 object-cover"
+                                  />
+                                )}
+                              </div>
+                            )}
                           </div>
                         </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </>
+            )}
 
-                        {isActive && (
+            {/* TAB B: ACTIVE MULTI-SESSION TREATMENT */}
+            {caseTab === "treatment" && (
+              <>
+                {activeTreatmentAppointments.length === 0 ? (
+                  <div className="p-8 text-center text-xs text-slate-500">
+                    لا توجد حالات قيد العلاج الفعلي حالياً. اضغط «تأكيد الصلاحية (بدء العلاج)» على أي موعد فحص مبدئي لنقله هنا دون احتساب التخرج مبكراً.
+                  </div>
+                ) : (
+                  <div className="divide-y divide-slate-300">
+                    {activeTreatmentAppointments.map((appt) => (
+                      <div key={appt.id} className="p-4 space-y-3 bg-[#0D6E6E]/[0.02]">
+                        <div className="flex flex-wrap items-start justify-between gap-3">
+                          <div className="space-y-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-extrabold text-base text-[#0F172A]">
+                                {appt.patient.fullName}
+                              </span>
+                              <span className="px-2.5 py-0.5 text-xs font-extrabold bg-[#0D6E6E] text-white tabular-nums">
+                                الجلسة {appt.sessionNumber} من {appt.totalPlannedSessions}
+                              </span>
+                              {appt.labRedoCount > 0 && (
+                                <span className="px-2 py-0.5 text-[11px] font-bold bg-[#B45309]/10 text-[#B45309] border border-[#B45309] tabular-nums">
+                                  إعادة مختبر (Lab Redo): {appt.labRedoCount}
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-xs text-slate-600 flex flex-wrap gap-3 tabular-nums">
+                              <span>
+                                العيادة: <strong>{CATEGORY_LABELS_AR[appt.shift.category] ?? appt.shift.category}</strong>
+                              </span>
+                              <span>
+                                الموعد القادم: <strong>{appt.shift.dayLabelAr} {appt.scheduledDate.slice(0, 10)}</strong> ({appt.shift.startTime}–{appt.shift.endTime})
+                              </span>
+                              <span>الهاتف: {appt.patient.phone}</span>
+                            </div>
+                            {appt.lastLabRedoReason && (
+                              <div className="text-[11px] text-[#B45309] font-semibold">
+                                آخر سبب إعادة مختبر: {appt.lastLabRedoReason}
+                              </div>
+                            )}
+                          </div>
+
                           <div className="flex flex-wrap gap-2">
                             <button
                               type="button"
-                              disabled={actionBusy === appt.id}
-                              onClick={() => void handleConfirmIndicated(appt.id)}
-                              className="px-3 py-2 text-xs font-bold bg-[#0D6E6E] hover:bg-[#095454] text-white border border-slate-900 flex items-center gap-1.5 rounded-none disabled:opacity-50"
+                              disabled={actionBusy === appt.id || appt.sessionNumber >= appt.totalPlannedSessions}
+                              onClick={() => void handleSessionAction(appt.id, "NEXT_SESSION")}
+                              className="px-3 py-2 text-xs font-bold bg-white hover:bg-slate-900 hover:text-white text-[#0F172A] border border-slate-900 rounded-none disabled:opacity-40"
                             >
-                              <CheckCircle2 className="w-3.5 h-3.5" />
-                              <span>تأكيد الصلاحية (Indicated)</span>
+                              جدولة الجلسة القادمة (+7 أيام)
                             </button>
 
                             <button
                               type="button"
                               disabled={actionBusy === appt.id}
-                              onClick={() => {
-                                setOverrideTarget(appt);
-                                setOverrideMode("REROUTE");
-                                setOverrideCategory("Y4_OPERATIVE");
-                                setOverrideNotes("");
-                              }}
-                              className="px-3 py-2 text-xs font-bold bg-white hover:bg-[#B45309] hover:text-white text-[#B45309] border border-[#B45309] rounded-none disabled:opacity-50"
+                              onClick={() => void handleSessionAction(appt.id, "LAB_REDO")}
+                              className="px-3 py-2 text-xs font-bold bg-[#B45309]/10 hover:bg-[#B45309] hover:text-white text-[#B45309] border border-[#B45309] rounded-none disabled:opacity-50"
                             >
-                              غير مطابقة / إعادة توجيه (Clinical Override)
+                              إعادة الجلسة / خطأ مختبر (Lab Redo)
                             </button>
 
                             <button
                               type="button"
                               disabled={actionBusy === appt.id}
-                              onClick={() => void handleCancelAndBackfill(appt.id)}
-                              className="px-3 py-2 text-xs font-bold bg-[#B91C1C] hover:bg-red-800 text-white border border-slate-900 rounded-none disabled:opacity-50"
+                              onClick={() => void handleSessionAction(appt.id, "COMPLETE_TREATMENT")}
+                              className="px-3 py-2 text-xs font-extrabold bg-[#0D6E6E] hover:bg-[#095454] text-white border border-slate-900 flex items-center gap-1.5 rounded-none disabled:opacity-50"
                             >
-                              محاكاة اعتذار المريض (Cancel & Auto-Backfill)
+                              <UserCheck className="w-3.5 h-3.5" />
+                              <span>إتمام العلاج بالكامل (+1 تخرج)</span>
                             </button>
                           </div>
-                        )}
-                      </div>
-
-                      {/* AI Triage Summary & Optional Media */}
-                      <div className="bg-[#F8F9FA] border border-slate-200 p-3 text-xs space-y-1.5">
-                        <div>
-                          <strong className="text-slate-900">شكوى المراجع:</strong>{" "}
-                          <span className="text-slate-700">{appt.triageCase.rawComplaint}</span>
                         </div>
-                        {appt.triageCase.aiVisionSummary && (
-                          <div className="text-[#0D6E6E]">
-                            <strong>ملخص الفرز الذكي:</strong> {appt.triageCase.aiVisionSummary}
-                          </div>
-                        )}
-                        {(appt.triageCase.imageBase64 || appt.triageCase.xrayBase64) && (
-                          <div className="pt-2 flex gap-2">
-                            {appt.triageCase.imageBase64 && (
-                              /* eslint-disable-next-line @next/next/no-img-element */
-                              <img
-                                src={appt.triageCase.imageBase64}
-                                alt="صورة سريرية مرفقة"
-                                className="h-20 border border-slate-400 object-cover"
-                              />
-                            )}
-                            {appt.triageCase.xrayBase64 && (
-                              /* eslint-disable-next-line @next/next/no-img-element */
-                              <img
-                                src={appt.triageCase.xrayBase64}
-                                alt="صورة أشعة مرفقة"
-                                className="h-20 border border-slate-400 object-cover"
-                              />
-                            )}
-                          </div>
-                        )}
                       </div>
-                    </div>
-                  );
-                })}
-              </div>
+                    ))}
+                  </div>
+                )}
+              </>
             )}
           </div>
         </div>
@@ -744,13 +1154,13 @@ export default function StudentDashboardPage() {
                   rows={3}
                   value={overrideNotes}
                   onChange={(e) => setOverrideNotes(e.target.value)}
-                  placeholder="مثال: السن يحتاج حشوة عادية في المرحلة الرابعة بدلاً من حشوة جذر..."
+                  placeholder="مثال: السن يحتاج حشوة عادية بالرابعة — تحويل بنفس اليوم شفت 10:30..."
                   className="w-full p-2.5 border border-slate-300 focus:border-slate-900 focus:outline-none rounded-none"
                 />
               </div>
 
               <div className="bg-[#F8F9FA] border border-slate-200 p-2.5 text-[11px] text-slate-600">
-                سيقوم المحرك الحتمي تلقائياً بتحرير كرسي الطالب الحالي وتفعيل <strong>Auto-Backfill</strong> لترقية المريض #1 من قائمة الانتظار.
+                عند خفض الحالة من المرحلة الخامسة إلى الرابعة، يبحث المحرك أولاً عن طالب مرحلة رابعة في <strong>نفس الكلية ونفس اليوم</strong> (شفت 10:30) لتحويل المريض خلال 30–60 دقيقة بدلاً من تأجيله أسبوعاً، ويعوّض كرسيك تلقائياً.
               </div>
 
               <div className="flex justify-end gap-2 pt-2 border-t border-slate-200">
@@ -774,14 +1184,113 @@ export default function StudentDashboardPage() {
         </div>
       )}
 
-      {/* Register New Student Modal */}
+      {/* Walk-in / Companion Plus-One / Radiology Modal */}
+      {showWalkinModal && currentStudent && (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4">
+          <div className="bg-white border-2 border-slate-900 w-full max-w-md rounded-none">
+            <div className="px-4 py-3 bg-[#0F172A] text-white flex items-center justify-between">
+              <h3 className="text-sm font-bold flex items-center gap-2">
+                <Users className="w-4 h-4" />
+                <span>تحويل مراجع حاضر الآن (مرافق / أشعة)</span>
+              </h3>
+              <button type="button" onClick={() => setShowWalkinModal(false)}>
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <form onSubmit={handleSubmitWalkin} className="p-4 space-y-3 text-xs">
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setWalkinForm({ ...walkinForm, sourceType: "COMPANION_PLUS_ONE" })
+                  }
+                  className={`p-2 font-bold border ${
+                    walkinForm.sourceType === "COMPANION_PLUS_ONE"
+                      ? "bg-[#0D6E6E] text-white border-[#0D6E6E]"
+                      : "bg-white text-slate-700 border-slate-300"
+                  }`}
+                >
+                  مرافق مريض (Plus-One)
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setWalkinForm({ ...walkinForm, sourceType: "RADIOLOGY_WALKIN" })
+                  }
+                  className={`p-2 font-bold border ${
+                    walkinForm.sourceType === "RADIOLOGY_WALKIN"
+                      ? "bg-[#0D6E6E] text-white border-[#0D6E6E]"
+                      : "bg-white text-slate-700 border-slate-300"
+                  }`}
+                >
+                  محوّل من الأشعة (Radiology)
+                </button>
+              </div>
+
+              <div>
+                <label className="block font-bold mb-1">العيادة المناسبة لحالة المراجع الحاضر:</label>
+                <select
+                  value={walkinForm.category}
+                  onChange={(e) => setWalkinForm({ ...walkinForm, category: e.target.value })}
+                  className="w-full p-2 border border-slate-900 bg-white rounded-none"
+                >
+                  {ACTIVE_CATEGORY_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block font-bold mb-1">اسم المراجع الحاضر (اختياري):</label>
+                <input
+                  value={walkinForm.guestName}
+                  onChange={(e) => setWalkinForm({ ...walkinForm, guestName: e.target.value })}
+                  placeholder="مثال: علي حسين (مرافق مريض)"
+                  className="w-full p-2 border border-slate-300 rounded-none"
+                />
+              </div>
+
+              <div>
+                <label className="block font-bold mb-1">ملاحظة سريرية سريعة:</label>
+                <input
+                  value={walkinForm.notes}
+                  onChange={(e) => setWalkinForm({ ...walkinForm, notes: e.target.value })}
+                  placeholder="مثال: يحتاج تنظيف لثة أو حشوة عادية وهو حاضر الآن"
+                  className="w-full p-2 border border-slate-300 rounded-none"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2 border-t border-slate-200">
+                <button
+                  type="button"
+                  onClick={() => setShowWalkinModal(false)}
+                  className="px-4 py-2 border border-slate-300 font-bold"
+                >
+                  إلغاء
+                </button>
+                <button
+                  type="submit"
+                  disabled={actionBusy === "walkin"}
+                  className="px-4 py-2 bg-[#0D6E6E] text-white font-bold border border-slate-900"
+                >
+                  توجيه فوري لأعلى زميل احتياجاً
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Register New Student Modal (Mandatory Compressed ID Photo) */}
       {showRegisterModal && (
         <div className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4 overflow-y-auto">
           <div className="bg-white border-2 border-slate-900 w-full max-w-xl rounded-none">
             <div className="px-4 py-3 bg-[#0F172A] text-white flex items-center justify-between">
               <h3 className="text-sm font-bold flex items-center gap-2">
                 <Plus className="w-4 h-4" />
-                <span>تسجيل طالب طب أسنان جديد وتحديد شفته الثابت</span>
+                <span>تسجيل طالب طب أسنان جديد وتوثيق الهوية الجامعية</span>
               </h3>
               <button type="button" onClick={() => setShowRegisterModal(false)}>
                 <X className="w-4 h-4" />
@@ -890,7 +1399,7 @@ export default function StudentDashboardPage() {
                 </div>
 
                 <div>
-                  <label className="block font-bold mb-1">العدد المطلوب للتخرج (Quota)</label>
+                  <label className="block font-bold mb-1">العدد المطلوب للتخرج</label>
                   <input
                     type="number"
                     min={1}
@@ -904,7 +1413,7 @@ export default function StudentDashboardPage() {
                 </div>
 
                 <div>
-                  <label className="block font-bold mb-1">بداية الشفت</label>
+                  <label className="block font-bold mb-1">بداية الشفت الثابت</label>
                   <input
                     value={regForm.startTime}
                     onChange={(e) => setRegForm({ ...regForm, startTime: e.target.value })}
@@ -922,13 +1431,29 @@ export default function StudentDashboardPage() {
                 </div>
 
                 <div className="sm:col-span-2">
-                  <label className="block font-bold mb-1">صورة الهوية الجامعية (اختياري)</label>
+                  <label className="block font-bold mb-1">
+                    صورة الهوية الجامعية * (تُضغط تلقائياً وترسل لعمادة الكلية)
+                  </label>
                   <input
                     type="file"
                     accept="image/*"
+                    required
                     onChange={handleIdFileUpload}
-                    className="w-full p-1.5 border border-slate-300 bg-[#F8F9FA] rounded-none"
+                    className="w-full p-1.5 border border-slate-900 bg-[#F8F9FA] rounded-none"
                   />
+                  {regForm.idCardImageUrl && (
+                    <div className="mt-2 flex items-center gap-2">
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img
+                        src={regForm.idCardImageUrl}
+                        alt="معاينة الهوية الجامعية"
+                        className="h-14 border border-slate-900 object-cover"
+                      />
+                      <span className="text-[#0D6E6E] font-bold">
+                        تم تجهيز صورة الهوية الجامعية بنجاح
+                      </span>
+                    </div>
+                  )}
                 </div>
               </div>
 

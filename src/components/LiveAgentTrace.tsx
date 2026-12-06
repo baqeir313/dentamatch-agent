@@ -30,6 +30,10 @@ const STEP_BADGE_STYLES: Record<string, { label: string; className: string }> = 
     label: "AUTO_BACKFILL",
     className: "bg-amber-400 text-slate-950 font-extrabold border border-amber-200",
   },
+  MINUTE_15_ALARM: {
+    label: "MINUTE_15_ALARM",
+    className: "bg-rose-600 text-white font-extrabold border border-rose-300",
+  },
   CLINICAL_OVERRIDE: {
     label: "CLINICAL_OVERRIDE",
     className: "bg-violet-700 text-white border border-violet-400",
@@ -37,6 +41,18 @@ const STEP_BADGE_STYLES: Record<string, { label: string; className: string }> = 
   HITL_REVIEW: {
     label: "HITL_REVIEW",
     className: "bg-orange-600 text-white border border-orange-300",
+  },
+  GATE_ARRIVAL: {
+    label: "GATE_ARRIVAL",
+    className: "bg-lime-500 text-slate-950 font-extrabold border border-lime-200",
+  },
+  WALKIN_REFERRAL: {
+    label: "WALKIN_REFERRAL",
+    className: "bg-cyan-500 text-slate-950 font-extrabold border border-cyan-200",
+  },
+  LLM_ERROR: {
+    label: "LLM_ERROR",
+    className: "bg-red-900 text-red-100 font-bold border border-red-500",
   },
 };
 
@@ -50,7 +66,7 @@ export function LiveAgentTrace({
 
   const fetchLogs = useCallback(async () => {
     try {
-      const res = await fetch("/api/agent-logs?limit=40", { cache: "no-store" });
+      const res = await fetch("/api/agent-logs?limit=45", { cache: "no-store" });
       if (!res.ok) return;
       const data = await res.json();
       if (Array.isArray(data.logs)) {
@@ -73,7 +89,6 @@ export function LiveAgentTrace({
     return () => clearInterval(timer);
   }, [fetchLogs, pollingActive]);
 
-  // Merge pushedLogs smoothly without duplicates (newest first)
   const mergedLogs: AgentLogItem[] = (() => {
     const map = new Map<string, AgentLogItem>();
     for (const item of [...pushedLogs, ...logs]) {
@@ -93,7 +108,6 @@ export function LiveAgentTrace({
 
   return (
     <div className="bg-slate-950 text-slate-100 border border-slate-900 rounded-none h-[680px] flex flex-col">
-      {/* Header */}
       <div className="px-3.5 py-2.5 border-b border-slate-800 flex items-center justify-between bg-slate-900">
         <div className="flex items-center gap-2">
           <Terminal className="w-4 h-4 text-teal-400" />
@@ -119,7 +133,6 @@ export function LiveAgentTrace({
         </button>
       </div>
 
-      {/* Log Stream */}
       <div className="flex-1 overflow-y-auto divide-y divide-slate-800/90 p-2.5 space-y-2">
         {mergedLogs.length === 0 ? (
           <div className="h-full flex flex-col items-center justify-center text-slate-500 text-xs gap-2">
@@ -133,8 +146,10 @@ export function LiveAgentTrace({
               className: "bg-slate-700 text-white border border-slate-500",
             };
             const isExpanded = Boolean(expandedIds[log.id]);
-            const isAutoBackfill = log.stepType === "AUTO_BACKFILL";
-            const isSafety = log.stepType === "SAFETY_GATE";
+            const isAutoBackfill =
+              log.stepType === "AUTO_BACKFILL" || log.stepType === "MINUTE_15_ALARM";
+            const isSafety =
+              log.stepType === "SAFETY_GATE" || log.stepType === "LLM_ERROR";
 
             let formattedPayload = log.payloadJson;
             try {

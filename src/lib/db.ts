@@ -18,9 +18,15 @@ function createPrismaClient(): PrismaClient {
     new Pool({
       connectionString,
       max: 10,
-      idleTimeoutMillis: 30_000,
-      connectionTimeoutMillis: 10_000,
+      idleTimeoutMillis: 20_000,
+      connectionTimeoutMillis: 20_000,
+      keepAlive: true,
+      keepAliveInitialDelayMillis: 5_000,
     });
+
+  pool.on("error", (err) => {
+    console.warn("[DentaMatch PG Pool] Idle client error recovered:", err.message);
+  });
 
   if (process.env.NODE_ENV !== "production") {
     globalForPrisma.pgPool = pool;

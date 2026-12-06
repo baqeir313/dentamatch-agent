@@ -7,13 +7,6 @@ import {
 } from "@/generated/prisma/client";
 import { CLINICAL_CATEGORY_RULES } from "@/lib/engine/clinicalRules";
 
-/**
- * Deterministic Baghdad District Proximity Matrix (0..30 points)
- * Relative to the 3 teaching clinics:
- * - باب المعظم (University of Baghdad)
- * - القادسية (Mustansiriyah University)
- * - الجادرية (Al-Farahidi University)
- */
 const BAGHDAD_PROXIMITY_MATRIX: Record<string, Record<string, number>> = {
   "باب المعظم": {
     "باب المعظم": 30,
@@ -93,7 +86,7 @@ export function normalizeBaghdadDistrict(raw: string): string {
   if (s.includes("شعلة") || s.includes("شعله")) return "الشعلة";
   if (s.includes("صدر")) return "مدينة الصدر";
   if (s.includes("معظم")) return "باب المعظم";
-  return s || "باب المعظم";
+  return s;
 }
 
 export function getDistrictProximityScore(
@@ -107,14 +100,18 @@ export function getDistrictProximityScore(
   return clinicRow[patientKey] ?? 15;
 }
 
-export function getNextOccurrenceOfWeekday(dayOfWeek: number, weeksAhead = 0): Date {
+export function getNextOccurrenceOfWeekday(
+  dayOfWeek: number,
+  weeksAhead = 0,
+  allowToday = false
+): Date {
   const now = new Date();
   const base = new Date(
-    Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), 9, 0, 0, 0)
+    Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), 8, 30, 0, 0)
   );
   const currentDay = base.getUTCDay();
   let diff = (dayOfWeek - currentDay + 7) % 7;
-  if (diff === 0) diff = 7;
+  if (diff === 0 && !allowToday) diff = 7;
   diff += weeksAhead * 7;
   base.setUTCDate(base.getUTCDate() + diff);
   return base;
@@ -133,18 +130,23 @@ export interface ScoreBreakdown {
   geographicProximity: number; // 0..30
   shiftCapacity: number; // 0..20
   clinicalPriorityBonus: number; // 0..10
+  shortWindowBonus?: number;
   sameClinicTieBreaker?: number;
 }
 
 export interface MatchedStudentCandidate {
+  optionIndex?: number;
   studentId: string;
   studentName: string;
+  showPhoneToConfirmedPatients: boolean;
   year: AcademicYear;
   groupName: string;
   clinicId: string;
   clinicNameAr: string;
   clinicDistrictAr: string;
   clinicAddressAr: string;
+  feePolicyAr: string;
+  gateProtocolAr: string;
   shiftId: string;
   category: ClinicalCategory;
   categoryLabelAr: string;
@@ -154,6 +156,8 @@ export interface MatchedStudentCandidate {
   endTime: string;
   nextAvailableDate: Date;
   nextAvailableDateIso: string;
+  daysUntilShift: number;
+  within48Hours: boolean;
   openSlotsOnDate: number;
   maxPatientsPerShift: number;
   requiredCount: number;
@@ -172,6 +176,10 @@ export interface FindMatchingStudentsInput {
   limit?: number;
   preferredClinicId?: string | null;
   excludeStudentId?: string | null;
+  exactClinicId?: string | null;
+  exactDayOfWeek?: number | null;
+  minStartTime?: string | null;
+  targetExactDate?: Date | null;
 }
 
 function getFallbackCategories(category: ClinicalCategory): ClinicalCategory[] {
@@ -198,6 +206,7 @@ export async function findMatchingStudents(
   const isChild =
     Boolean(input.isChild) ||
     (typeof input.patientAge === "number" && input.patientAge <= 12);
+  const nowMs = Date.now();
 
   async function queryForCategories(
     categories: ClinicalCategory[],
@@ -207,9 +216,13 @@ export async function findMatchingStudents(
       where: {
         category: { in: categories },
         isActive: true,
+        ...(typeof input.exactDayOfWeek === "number"
+          ? { dayOfWeek: input.exactDayOfWeek }
+          : {}),
         student: {
           verificationStatus: VerificationStatus.VERIFIED,
           ...(input.excludeStudentId ? { id: { not: input.excludeStudentId } } : {}),
+          ...(input.exactClinicId ? { clinicId: input.exactClinicId } : {}),
         },
       },
       include: {
@@ -222,7 +235,11 @@ export async function findMatchingStudents(
         appointments: {
           where: {
             status: {
-              in: [AppointmentStatus.SCHEDULED, AppointmentStatus.CONFIRMED],
+              in: [
+                AppointmentStatus.SCHEDULED,
+                AppointmentStatus.CONFIRMED,
+                AppointmentStatus.IN_TREATMENT,
+              ],
             },
           },
         },
@@ -232,6 +249,10 @@ export async function findMatchingStudents(
     const candidates: MatchedStudentCandidate[] = [];
 
     for (const shift of shifts) {
+      if (input.minStartTime && shift.startTime <= input.minStartTime) {
+        continue;
+      }
+
       const clinic = shift.student.clinic;
 
       // Enforce per-clinic prevention max age for non-child Y5_PREVENTION
@@ -244,21 +265,30 @@ export async function findMatchingStudents(
         continue;
       }
 
-      // Check week 0 then week 1 for open slot on fixed shift
       let chosenDate: Date | null = null;
       let bookedCountOnDate = 0;
       let weeksAheadChosen = 0;
 
-      for (const weeksAhead of [0, 1]) {
-        const candidateDate = getNextOccurrenceOfWeekday(shift.dayOfWeek, weeksAhead);
+      if (input.targetExactDate) {
         const count = shift.appointments.filter((a) =>
-          isSameUtcDate(new Date(a.scheduledDate), candidateDate)
+          isSameUtcDate(new Date(a.scheduledDate), input.targetExactDate!)
         ).length;
         if (count < shift.maxPatientsPerShift) {
-          chosenDate = candidateDate;
+          chosenDate = new Date(input.targetExactDate);
           bookedCountOnDate = count;
-          weeksAheadChosen = weeksAhead;
-          break;
+        }
+      } else {
+        for (const weeksAhead of [0, 1]) {
+          const candidateDate = getNextOccurrenceOfWeekday(shift.dayOfWeek, weeksAhead);
+          const count = shift.appointments.filter((a) =>
+            isSameUtcDate(new Date(a.scheduledDate), candidateDate)
+          ).length;
+          if (count < shift.maxPatientsPerShift) {
+            chosenDate = candidateDate;
+            bookedCountOnDate = count;
+            weeksAheadChosen = weeksAhead;
+            break;
+          }
         }
       }
 
@@ -298,6 +328,15 @@ export async function findMatchingStudents(
         Math.round((rule.priorityWeight - 0.8) * 14)
       );
 
+      // Short Booking Window Bonus (24–48h preference for simple 1-session cases)
+      const daysUntilShift = Math.max(
+        0,
+        Math.round((chosenDate.getTime() - nowMs) / (24 * 60 * 60 * 1000))
+      );
+      const within48Hours = daysUntilShift <= 2;
+      const shortWindowBonus =
+        rule.prefersShortBookingWindow && within48Hours ? 6 : 0;
+
       const sameClinicTieBreaker =
         input.preferredClinicId && clinic.id === input.preferredClinicId ? 8 : 0;
 
@@ -305,7 +344,8 @@ export async function findMatchingStudents(
         requirementUrgency +
         geographicProximity +
         shiftCapacity +
-        clinicalPriorityBonus -
+        clinicalPriorityBonus +
+        shortWindowBonus -
         (isFallback ? 6 : 0);
 
       const totalScore = Math.max(0, Math.min(100, rawTotal));
@@ -313,12 +353,15 @@ export async function findMatchingStudents(
       candidates.push({
         studentId: shift.student.id,
         studentName: shift.student.fullName,
+        showPhoneToConfirmedPatients: shift.student.showPhoneToConfirmedPatients,
         year: shift.student.year,
         groupName: shift.student.groupName,
         clinicId: clinic.id,
         clinicNameAr: clinic.nameAr,
         clinicDistrictAr: clinic.districtAr,
         clinicAddressAr: clinic.addressAr,
+        feePolicyAr: clinic.feePolicyAr,
+        gateProtocolAr: clinic.gateProtocolAr,
         shiftId: shift.id,
         category: shift.category,
         categoryLabelAr: rule.labelAr,
@@ -328,6 +371,8 @@ export async function findMatchingStudents(
         endTime: shift.endTime,
         nextAvailableDate: chosenDate,
         nextAvailableDateIso: chosenDate.toISOString(),
+        daysUntilShift,
+        within48Hours,
         openSlotsOnDate,
         maxPatientsPerShift: shift.maxPatientsPerShift,
         requiredCount,
@@ -340,14 +385,21 @@ export async function findMatchingStudents(
           geographicProximity,
           shiftCapacity,
           clinicalPriorityBonus,
+          ...(shortWindowBonus > 0 ? { shortWindowBonus } : {}),
           ...(sameClinicTieBreaker > 0 ? { sameClinicTieBreaker } : {}),
         },
       });
     }
 
     candidates.sort((a, b) => {
-      const aSort = a.totalScore + (a.scoreBreakdown.sameClinicTieBreaker ?? 0);
-      const bSort = b.totalScore + (b.scoreBreakdown.sameClinicTieBreaker ?? 0);
+      const aSort =
+        a.totalScore +
+        (a.scoreBreakdown.sameClinicTieBreaker ?? 0) +
+        (a.scoreBreakdown.shortWindowBonus ?? 0);
+      const bSort =
+        b.totalScore +
+        (b.scoreBreakdown.sameClinicTieBreaker ?? 0) +
+        (b.scoreBreakdown.shortWindowBonus ?? 0);
       if (bSort !== aSort) return bSort - aSort;
       return b.remainingQuota - a.remainingQuota;
     });
@@ -356,12 +408,15 @@ export async function findMatchingStudents(
   }
 
   let results = await queryForCategories([input.category], false);
-  if (results.length === 0) {
+  if (results.length === 0 && !input.exactDayOfWeek) {
     const fallbacks = getFallbackCategories(input.category);
     if (fallbacks.length > 0) {
       results = await queryForCategories(fallbacks, true);
     }
   }
 
-  return results.slice(0, limit);
+  return results.slice(0, limit).map((c, idx) => ({
+    ...c,
+    optionIndex: idx + 1,
+  }));
 }

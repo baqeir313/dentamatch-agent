@@ -6,6 +6,9 @@ export const dynamic = "force-dynamic";
 
 const CancelSchema = z.object({
   cancelledBy: z.enum(["PATIENT", "NO_SHOW", "STUDENT"]).default("PATIENT"),
+  backfillMode: z
+    .enum(["PRE_SHIFT_EXTERNAL", "INTRA_SHIFT_15MIN_CAMPUS"])
+    .default("PRE_SHIFT_EXTERNAL"),
   reason: z.string().max(400).optional(),
   sessionId: z.string().optional(),
 });
@@ -29,6 +32,7 @@ export async function POST(
     const result = await triggerAutoBackfill({
       appointmentId: id,
       cancelledBy: parsed.data.cancelledBy,
+      backfillMode: parsed.data.backfillMode,
       reason: parsed.data.reason,
       sessionId: parsed.data.sessionId ?? null,
     });

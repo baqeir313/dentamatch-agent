@@ -6,6 +6,7 @@ import {
   BarChart3,
   CheckCircle2,
   ClipboardCheck,
+  Layers,
   RefreshCw,
   ShieldCheck,
   UserCheck,
@@ -17,6 +18,19 @@ import {
   ELIGIBILITY_AR,
 } from "@/lib/clinicalLabels";
 
+interface ShiftPoolItem {
+  clinicId: string;
+  clinicNameAr: string;
+  dayOfWeek: number;
+  dayLabelAr: string;
+  totalStudentChairs: number;
+  bookedChairs: number;
+  recommendedOverbookingBuffer: number;
+  historicalNoShowRatePct: number;
+  campusStandbyAvailable: number;
+  projectedUtilizationPct: number;
+}
+
 interface AdminStatsData {
   kpis: {
     totalCases: number;
@@ -24,6 +38,7 @@ interface AdminStatsData {
     pendingStudents: number;
     hitlQueueCount: number;
     activeAppointments: number;
+    inTreatmentAppointments?: number;
     completedAppointments: number;
     cancelledAppointments: number;
     waitingWaitlistCount: number;
@@ -46,11 +61,20 @@ interface AdminStatsData {
     latencyMs: number | null;
     createdAt: string;
   }>;
+  shiftPoolMetrics?: {
+    overallNoShowRatePct: number;
+    totalActiveChairs: number;
+    totalCampusStandbyPool: number;
+    recommendedRapidScreeningBufferTotal: number;
+    projectedAbsorptionRatePct: number;
+    pools: ShiftPoolItem[];
+  };
 }
 
 interface HitlCaseItem {
   id: string;
   rawComplaint: string;
+  clinicalSummaryAr: string | null;
   suspectedCategory: string;
   aiVisionSummary: string | null;
   imageBase64: string | null;
@@ -88,7 +112,6 @@ export default function AdminConsolePage() {
   const [busyId, setBusyId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
 
-  // Per-case HITL form draft state
   const [hitlDrafts, setHitlDrafts] = useState<
     Record<string, { eligibility: string; category: string; notes: string }>
   >({});
@@ -148,7 +171,7 @@ export default function AdminConsolePage() {
           eligibility: draft.eligibility,
           suspectedCategory: draft.category,
           reviewerNotes:
-            draft.notes.trim() || "تم تدقيق الحالة واعتماد التصنيف من قبل المُقيّم المختص.",
+            draft.notes.trim() || "تم تدقيق الحالة واعتماد التصنيف من قبل المُقيّم المختص (HITL).",
         }),
       });
       if (!res.ok) throw new Error("فشل حفظ قرار المُقيّم");
@@ -191,7 +214,7 @@ export default function AdminConsolePage() {
       <div className="border-b border-slate-900 pb-4 flex flex-col md:flex-row md:items-end justify-between gap-4">
         <div>
           <div className="text-[11px] font-bold tracking-wider uppercase text-[#0D6E6E] mb-1">
-            عمادة الكلية • المُقيّم السريري (HITL) • توثيق الهويات
+            عمادة الكلية • المُقيّم السريري (HITL — Human-in-the-Loop) • توثيق الهويات
           </div>
           <h1 className="text-2xl sm:text-3xl font-extrabold text-[#0F172A]">
             لوحة إدارة الكلية والمُقيّم المختص
@@ -268,10 +291,9 @@ export default function AdminConsolePage() {
         </div>
       ) : (
         <>
-          {/* TAB 1: ANALYTICS */}
+          {/* TAB 1: DEAN ANALYTICS + SHIFT POOLING & SMART OVERBOOKING */}
           {activeTab === "analytics" && stats && (
             <div className="space-y-6">
-              {/* 4 Swiss KPI Cards */}
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
                 <div className="bg-white border border-slate-900 p-4">
                   <div className="text-xs text-slate-500 font-semibold">إجمالي الحالات المفروزة</div>
@@ -313,6 +335,59 @@ export default function AdminConsolePage() {
                   </div>
                 </div>
               </div>
+
+              {/* Shift Pooling & Smart Overbooking Card */}
+              {stats.shiftPoolMetrics && (
+                <div className="bg-white border-2 border-slate-900">
+                  <div className="px-4 py-3 bg-[#0F172A] text-white flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-sm font-bold">
+                      <Layers className="w-4 h-4 text-teal-400" />
+                      <span>تجميع الشفتات والحجز الاحتياطي الذكي (Shift Pooling & Smart Overbooking)</span>
+                    </div>
+                    <div className="flex flex-wrap gap-3 text-[11px] font-mono tabular-nums">
+                      <span>No-Show Baseline: {stats.shiftPoolMetrics.overallNoShowRatePct}%</span>
+                      <span className="text-teal-300 font-bold">
+                        Campus Standby Pool: {stats.shiftPoolMetrics.totalCampusStandbyPool}
+                      </span>
+                      <span className="text-amber-300 font-bold">
+                        Projected No-Show Absorption: {stats.shiftPoolMetrics.projectedAbsorptionRatePct}%
+                      </span>
+                    </div>
+                  </div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-xs text-right">
+                      <thead className="bg-slate-100 border-b border-slate-300 text-slate-700">
+                        <tr>
+                          <th className="p-3 font-bold">الكلية</th>
+                          <th className="p-3 font-bold">اليوم الثابت</th>
+                          <th className="p-3 font-bold">كراسي الشفت</th>
+                          <th className="p-3 font-bold">هامش الاحتياط الموصى به</th>
+                          <th className="p-3 font-bold">احتياط داخل الحرم</th>
+                          <th className="p-3 font-bold">إشغال الكراسي المتوقع</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-200 tabular-nums">
+                        {stats.shiftPoolMetrics.pools.slice(0, 6).map((p) => (
+                          <tr key={`${p.clinicId}-${p.dayOfWeek}`}>
+                            <td className="p-3 font-semibold">{p.clinicNameAr}</td>
+                            <td className="p-3 font-bold">{p.dayLabelAr}</td>
+                            <td className="p-3 font-bold">{p.totalStudentChairs} كرسي</td>
+                            <td className="p-3 text-[#0D6E6E] font-extrabold">
+                              +{p.recommendedOverbookingBuffer} فحص سريع
+                            </td>
+                            <td className="p-3 font-semibold">{p.campusStandbyAvailable} جاهز (5–10 د)</td>
+                            <td className="p-3">
+                              <span className="px-2 py-0.5 bg-[#0D6E6E]/10 text-[#0D6E6E] border border-[#0D6E6E] font-bold">
+                                {p.projectedUtilizationPct}%
+                              </span>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
 
               {/* Category Distribution + Recent Logs */}
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
@@ -375,7 +450,7 @@ export default function AdminConsolePage() {
             <div className="space-y-4">
               {hitlCases.length === 0 ? (
                 <div className="bg-white border border-slate-300 p-8 text-center text-sm text-slate-500">
-                  لا توجد حالات حالياً في طابور المُقيّم المختص.
+                  لا توجد حالات حالياً في طابور المُقيّم المختص (HITL).
                 </div>
               ) : (
                 hitlCases.map((c) => {
@@ -406,7 +481,7 @@ export default function AdminConsolePage() {
                                 : "bg-[#0D6E6E]/10 text-[#0D6E6E] border-[#0D6E6E]"
                             }`}
                           >
-                            {c.needsHitlReview ? "بانتظار مراجعة المُقيّم المختص" : "تمت المراجعة"}
+                            {c.needsHitlReview ? "بانتظار مراجعة HITL" : "تمت المراجعة"}
                           </span>
                         </div>
                         <span className="text-xs font-semibold text-slate-600">
@@ -417,8 +492,10 @@ export default function AdminConsolePage() {
                       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 text-xs">
                         <div className="lg:col-span-6 space-y-2">
                           <div className="p-3 bg-[#F8F9FA] border border-slate-200">
-                            <div className="font-bold text-slate-900 mb-1">شكوى المراجع:</div>
-                            <p className="text-slate-700 leading-relaxed">{c.rawComplaint}</p>
+                            <div className="font-bold text-slate-900 mb-1">الملخص السريري:</div>
+                            <p className="text-slate-700 leading-relaxed">
+                              {c.clinicalSummaryAr || c.rawComplaint}
+                            </p>
                           </div>
                           {c.aiVisionSummary && (
                             <div className="p-3 bg-[#0D6E6E]/5 border border-[#0D6E6E]/30">
@@ -452,7 +529,7 @@ export default function AdminConsolePage() {
 
                         <div className="lg:col-span-6 space-y-2.5 border border-slate-200 p-3 bg-white">
                           <div className="font-bold text-sm text-[#0F172A]">
-                            قرار المُقيّم المختص (خريج/مشرف طب أسنان)
+                            قرار المُقيّم المختص (HITL — خريج/مشرف طب أسنان)
                           </div>
 
                           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -518,7 +595,7 @@ export default function AdminConsolePage() {
                             className="px-4 py-2 bg-[#0D6E6E] hover:bg-[#095454] text-white font-bold border border-slate-900 flex items-center gap-1.5 rounded-none disabled:opacity-50"
                           >
                             <CheckCircle2 className="w-4 h-4" />
-                            <span>اعتماد وحفظ قرار المُقيّم</span>
+                            <span>اعتماد وحفظ قرار HITL</span>
                           </button>
                         </div>
                       </div>
@@ -529,7 +606,7 @@ export default function AdminConsolePage() {
             </div>
           )}
 
-          {/* TAB 3: STUDENT ID VERIFICATION */}
+          {/* TAB 3: STUDENT ID VERIFICATION (WITH ID CARD THUMBNAIL) */}
           {activeTab === "verify" && (
             <div className="bg-white border border-slate-900 overflow-x-auto">
               <table className="w-full text-xs text-right">
@@ -537,6 +614,7 @@ export default function AdminConsolePage() {
                   <tr>
                     <th className="p-3 font-bold">اسم الطالب</th>
                     <th className="p-3 font-bold">الهوية الجامعية</th>
+                    <th className="p-3 font-bold">صورة الهوية</th>
                     <th className="p-3 font-bold">الكلية</th>
                     <th className="p-3 font-bold">المرحلة</th>
                     <th className="p-3 font-bold">الحالة</th>
@@ -551,6 +629,18 @@ export default function AdminConsolePage() {
                     >
                       <td className="p-3 font-bold text-[#0F172A]">{s.fullName}</td>
                       <td className="p-3 font-mono tabular-nums">{s.universityIdNo}</td>
+                      <td className="p-3">
+                        {s.idCardImageUrl ? (
+                          /* eslint-disable-next-line @next/next/no-img-element */
+                          <img
+                            src={s.idCardImageUrl}
+                            alt={`هوية ${s.fullName}`}
+                            className="h-12 w-20 object-cover border border-slate-900"
+                          />
+                        ) : (
+                          <span className="text-[11px] text-slate-400">موثّق مسبقاً</span>
+                        )}
+                      </td>
                       <td className="p-3">{s.clinic.nameAr}</td>
                       <td className="p-3">
                         {s.year === "YEAR_5" ? "الخامسة" : "الرابعة"} ({s.groupName})

@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import {
   AlertOctagon,
   CalendarCheck,
+  Clock,
   ListOrdered,
   RotateCcw,
   Sparkles,
@@ -17,6 +18,7 @@ import { LiveAgentTrace } from "@/components/LiveAgentTrace";
 import {
   APPOINTMENT_STATUS_AR,
   CATEGORY_LABELS_AR,
+  WAITLIST_TIER_AR,
 } from "@/lib/clinicalLabels";
 
 interface LiveAppointment {
@@ -27,6 +29,8 @@ interface LiveAppointment {
   scheduledDate: string;
   status: string;
   cancellationReason: string | null;
+  backfillTierUsed: string | null;
+  gateArrivedAt: string | null;
   patient: {
     id: string;
     fullName: string;
@@ -51,6 +55,8 @@ interface LiveWaitlistItem {
   targetCategory: string;
   preferredDistrictAr: string;
   priorityScore: number;
+  tier: "EXTERNAL" | "ON_CAMPUS_STANDBY";
+  campusRoleLabelAr: string | null;
   status: "WAITING" | "PROMOTED" | "EXPIRED" | "CANCELLED";
   promotedAppointmentId: string | null;
   patient: {
@@ -122,9 +128,9 @@ export default function DemoMissionControlPage() {
     id: number;
     text: string;
   } | null>(null);
-  const [busyAction, setBusyAction] = useState<"cancel" | "reset" | null>(null);
+  const [busyAction, setBusyAction] = useState<"cancel" | "minute15" | "reset" | null>(null);
   const [toast, setToast] = useState<{
-    type: "backfill" | "reset" | "error";
+    type: "backfill" | "minute15" | "reset" | "error";
     title: string;
     detail: string;
     promotedApptId?: string | null;
@@ -159,7 +165,7 @@ export default function DemoMissionControlPage() {
     [loadChairState]
   );
 
-  const handleSimulateCancel = async () => {
+  const handleSimulatePreShiftCancel = async () => {
     setBusyAction("cancel");
     setToast(null);
     try {
@@ -174,7 +180,7 @@ export default function DemoMissionControlPage() {
       setToast({
         type: "backfill",
         title: data.promoted
-          ? `تمت الترقية التلقائية الفورية خلال ${data.latencyMs}ms — إنقاذ كرسي الطالب!`
+          ? `إلغاء قبل الشفت — تمت ترقية المريض الخارجي #1 خلال ${data.latencyMs}ms!`
           : "تم إلغاء الموعد وتحرير الكرسي",
         detail: `${data.notificationAr} (المريض المعتذر ${data.previousPatientName}: موثوقية ${data.previousPatientNewReliability}% بعد خصم ${Math.abs(data.reliabilityDelta)} نقطة).`,
         promotedApptId: data.promotedAppointment?.id ?? null,
@@ -184,7 +190,40 @@ export default function DemoMissionControlPage() {
     } catch (err) {
       setToast({
         type: "error",
-        title: "تعذّرت محاكاة الإلغاء الطارئ",
+        title: "تعذّرت محاكاة الإلغاء",
+        detail: err instanceof Error ? err.message : "خطأ غير متوقع",
+      });
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleSimulateMinute15Alarm = async () => {
+    setBusyAction("minute15");
+    setToast(null);
+    try {
+      const res = await fetch("/api/demo/simulate-minute15", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "تعذّرت محاكاة إنذار الدقيقة 15");
+
+      setToast({
+        type: "minute15",
+        title: data.promoted
+          ? `إنذار الدقيقة 15 (قيد الـ 30 دقيقة) — إنقاذ الكرسي من داخل الحرم خلال ${data.latencyMs}ms!`
+          : "تم تفعيل إنذار الدقيقة 15 وإيقاف الاستدعاء الخارجي",
+        detail: `${data.notificationAr} (تم تجاوز المرضى الخارجيين بسبب ازدحام بغداد وترقية احتياط الحرم الجامعي حصراً!).`,
+        promotedApptId: data.promotedAppointment?.id ?? null,
+      });
+      setRefreshKey((k) => k + 1);
+      await loadChairState();
+    } catch (err) {
+      setToast({
+        type: "error",
+        title: "تعذّرت محاكاة إنذار الدقيقة 15",
         detail: err instanceof Error ? err.message : "خطأ غير متوقع",
       });
     } finally {
@@ -207,7 +246,7 @@ export default function DemoMissionControlPage() {
       setToast({
         type: "reset",
         title: "تمت إعادة ضبط بيانات العرض الحي بنجاح",
-        detail: `تمت تهيئة ${data.counts.clinics} كليات، ${data.counts.students} طالب، ${data.counts.appointments} مواعيد نشطة، و${data.counts.waitlistEntries} حالات بقائمة الانتظار.`,
+        detail: `تمت تهيئة ${data.counts.clinics} كليات، ${data.counts.students} طالب، ${data.counts.appointments} مواعيد نشطة، و${data.counts.waitlistEntries} حالات انتظار (منها ${data.counts.campusStandbyEntries ?? 3} احتياط داخل الحرم).`,
       });
     } catch (err) {
       setToast({
@@ -226,7 +265,7 @@ export default function DemoMissionControlPage() {
 
   return (
     <div className="max-w-[1600px] mx-auto px-3 sm:px-5 py-4 space-y-4">
-      {/* Top Control Strip */}
+      {/* Top Control Strip with TWO-TIER Auto-Backfill Controls */}
       <div className="bg-white border-2 border-slate-900 p-4 flex flex-col xl:flex-row xl:items-center justify-between gap-4">
         <div>
           <div className="flex flex-wrap items-center gap-2 mb-1">
@@ -235,7 +274,7 @@ export default function DemoMissionControlPage() {
             </span>
             <span className="px-2 py-0.5 text-[10px] font-mono font-bold bg-[#0D6E6E]/10 text-[#0D6E6E] border border-[#0D6E6E] flex items-center gap-1">
               <span className="w-1.5 h-1.5 bg-[#0D6E6E] inline-block" />
-              Neon PostgreSQL + Gemini 2.5 Smart Router
+              Neon PostgreSQL + Gemini 2.5 + Two-Tier No-Show Absorption
             </span>
           </div>
           <h1 className="text-xl sm:text-2xl font-extrabold text-[#0F172A]">
@@ -243,18 +282,32 @@ export default function DemoMissionControlPage() {
           </h1>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
             disabled={busyAction !== null}
-            onClick={() => void handleSimulateCancel()}
-            className="px-4 py-2.5 text-xs sm:text-sm font-extrabold bg-[#B91C1C] hover:bg-red-800 text-white border-2 border-slate-900 flex items-center gap-2 rounded-none disabled:opacity-50"
+            onClick={() => void handleSimulatePreShiftCancel()}
+            className="px-3.5 py-2.5 text-xs font-extrabold bg-[#B45309] hover:bg-amber-800 text-white border-2 border-slate-900 flex items-center gap-1.5 rounded-none disabled:opacity-50"
           >
             <Zap className="w-4 h-4" />
             <span>
               {busyAction === "cancel"
-                ? "جارٍ تنفيذ Auto-Backfill..."
-                : "محاكاة إلغاء طارئ (Trigger Auto-Backfill)"}
+                ? "جارٍ التعويض الخارجي..."
+                : "إلغاء قبل الشفت (تعويض خارجي)"}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            disabled={busyAction !== null}
+            onClick={() => void handleSimulateMinute15Alarm()}
+            className="px-3.5 py-2.5 text-xs font-extrabold bg-[#B91C1C] hover:bg-red-800 text-white border-2 border-slate-900 flex items-center gap-1.5 rounded-none disabled:opacity-50"
+          >
+            <Clock className="w-4 h-4" />
+            <span>
+              {busyAction === "minute15"
+                ? "جارٍ تفعيل إنذار الحرم..."
+                : "إنذار الدقيقة 15 (تعويض فوري من داخل الحرم)"}
             </span>
           </button>
 
@@ -262,30 +315,32 @@ export default function DemoMissionControlPage() {
             type="button"
             disabled={busyAction !== null}
             onClick={() => void handleResetDemo()}
-            className="px-4 py-2.5 text-xs sm:text-sm font-bold bg-white hover:bg-[#0F172A] hover:text-white text-[#0F172A] border border-slate-900 flex items-center gap-2 rounded-none disabled:opacity-50"
+            className="px-3.5 py-2.5 text-xs font-bold bg-white hover:bg-[#0F172A] hover:text-white text-[#0F172A] border border-slate-900 flex items-center gap-1.5 rounded-none disabled:opacity-50"
           >
             <RotateCcw className="w-4 h-4" />
             <span>
-              {busyAction === "reset"
-                ? "جارٍ إعادة الضبط..."
-                : "إعادة ضبط بيانات العرض (Reset Demo)"}
+              {busyAction === "reset" ? "جارٍ الضبط..." : "إعادة ضبط بيانات العرض (Reset Demo)"}
             </span>
           </button>
         </div>
       </div>
 
-      {/* Instant Promotion / Reset Toast */}
+      {/* Instant Promotion / Minute-15 / Reset Toast */}
       {toast && (
         <div
           className={`p-3.5 border-2 rounded-none flex items-start gap-3 ${
-            toast.type === "backfill"
+            toast.type === "minute15"
+              ? "bg-rose-50 border-[#B91C1C] text-[#0F172A]"
+              : toast.type === "backfill"
               ? "bg-amber-50 border-[#B45309] text-[#0F172A]"
               : toast.type === "reset"
               ? "bg-[#0D6E6E]/10 border-[#0D6E6E] text-[#0F172A]"
               : "bg-[#B91C1C]/10 border-[#B91C1C] text-[#0F172A]"
           }`}
         >
-          {toast.type === "backfill" ? (
+          {toast.type === "minute15" ? (
+            <Clock className="w-5 h-5 text-[#B91C1C] shrink-0 mt-0.5" />
+          ) : toast.type === "backfill" ? (
             <Zap className="w-5 h-5 text-[#B45309] shrink-0 mt-0.5" />
           ) : toast.type === "error" ? (
             <AlertOctagon className="w-5 h-5 text-[#B91C1C] shrink-0 mt-0.5" />
@@ -321,9 +376,7 @@ export default function DemoMissionControlPage() {
                   : "border-[#0D6E6E] bg-[#0D6E6E]/5 hover:bg-[#0D6E6E] hover:text-white text-[#0F172A]"
               }`}
             >
-              <span className="text-[10px] font-mono font-bold opacity-80">
-                {trap.badge}
-              </span>
+              <span className="text-[10px] font-mono font-bold opacity-80">{trap.badge}</span>
               <span className="text-xs font-bold leading-snug">{trap.label}</span>
             </button>
           ))}
@@ -332,7 +385,6 @@ export default function DemoMissionControlPage() {
 
       {/* 3-Column Projector-Optimized Split-Screen Grid */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
-        {/* Column 1: Interactive Patient Portal (4 cols) */}
         <section className="lg:col-span-4 space-y-1.5">
           <div className="px-3 py-1.5 bg-[#0F172A] text-white text-xs font-bold flex items-center justify-between">
             <span>1. بوابة المريض التفاعلية (Patient UI)</span>
@@ -346,7 +398,6 @@ export default function DemoMissionControlPage() {
           />
         </section>
 
-        {/* Column 2: Live Agent Brain Trace (4 cols) */}
         <section className="lg:col-span-4 space-y-1.5">
           <div className="px-3 py-1.5 bg-[#0F172A] text-white text-xs font-bold flex items-center justify-between">
             <span>2. سجل تفكير الوكيل الحي (Live Trace)</span>
@@ -355,10 +406,9 @@ export default function DemoMissionControlPage() {
           <LiveAgentTrace pushedLogs={pushedLogs} refreshKey={refreshKey} />
         </section>
 
-        {/* Column 3: Live Student Chair & Waitlist Queue (4 cols) */}
         <section className="lg:col-span-4 space-y-1.5">
           <div className="px-3 py-1.5 bg-[#0F172A] text-white text-xs font-bold flex items-center justify-between">
-            <span>3. كرسي الطالب وقائمة الانتظار الحية</span>
+            <span>3. كرسي الطالب وطبقات الانتظار الحية</span>
             <span className="font-mono text-[10px]">COL 3</span>
           </div>
 
@@ -370,11 +420,13 @@ export default function DemoMissionControlPage() {
                   <CalendarCheck className="w-4 h-4 text-[#0D6E6E]" />
                   <span>كراسي الطلبة المجدولة ({appointments.length})</span>
                 </span>
-                <span className="text-[10px] font-mono text-slate-500">LIVE SYNC</span>
+                <span className="text-[10px] font-mono text-slate-500">08:30 FIXED SHIFTS</span>
               </div>
 
               <div className="divide-y divide-slate-200 p-2.5 space-y-2">
                 {appointments.map((a) => {
+                  const isCampusPromoted =
+                    a.backfillTierUsed === "INTRA_SHIFT_15MIN_CAMPUS";
                   const isNewlyPromoted =
                     toast?.promotedApptId === a.id || a.status === "CONFIRMED";
                   const isCancelled =
@@ -385,7 +437,9 @@ export default function DemoMissionControlPage() {
                     <div
                       key={a.id}
                       className={`p-2.5 border text-xs space-y-1 ${
-                        isNewlyPromoted
+                        isCampusPromoted
+                          ? "bg-rose-50 border-2 border-[#B91C1C]"
+                          : isNewlyPromoted
                           ? "bg-amber-50 border-2 border-[#B45309]"
                           : isCancelled
                           ? "bg-red-50/70 border-[#B91C1C]/60 opacity-85"
@@ -398,14 +452,18 @@ export default function DemoMissionControlPage() {
                         </span>
                         <span
                           className={`px-1.5 py-0.5 text-[10px] font-bold border ${
-                            isNewlyPromoted
+                            isCampusPromoted
+                              ? "bg-[#B91C1C] text-white border-[#B91C1C]"
+                              : isNewlyPromoted
                               ? "bg-[#B45309] text-white border-[#B45309]"
                               : isCancelled
                               ? "bg-[#B91C1C] text-white border-[#B91C1C]"
                               : "bg-[#0D6E6E] text-white border-[#0D6E6E]"
                           }`}
                         >
-                          {isNewlyPromoted && a.status === "CONFIRMED"
+                          {isCampusPromoted
+                            ? "ترقية داخل الحرم (15-Min)"
+                            : isNewlyPromoted && a.status === "CONFIRMED"
                             ? "مُرقّى تلقائياً (CONFIRMED)"
                             : APPOINTMENT_STATUS_AR[a.status] ?? a.status}
                         </span>
@@ -439,27 +497,30 @@ export default function DemoMissionControlPage() {
               </div>
             </div>
 
-            {/* Ranked Waitlist Queue */}
-            <div className="h-[46%] overflow-y-auto">
+            {/* Two-Tier Ranked Waitlist Queue */}
+            <div className="h-[48%] overflow-y-auto">
               <div className="sticky top-0 bg-slate-100 border-b border-slate-300 px-3 py-2 flex items-center justify-between text-xs font-bold">
                 <span className="flex items-center gap-1.5">
                   <ListOrdered className="w-4 h-4 text-[#B45309]" />
-                  <span>قائمة الانتظار الذكية ({waitlist.length})</span>
+                  <span>قائمة الانتظار ثنائية الطبقة ({waitlist.length})</span>
                 </span>
                 <span className="text-[10px] font-mono text-slate-500">
-                  RANKED BY RELIABILITY
+                  EXTERNAL + CAMPUS
                 </span>
               </div>
 
               <div className="divide-y divide-slate-200 p-2.5 space-y-2">
                 {waitlist.map((w, idx) => {
                   const isPromoted = w.status === "PROMOTED";
+                  const isCampus = w.tier === "ON_CAMPUS_STANDBY";
                   return (
                     <div
                       key={w.id}
                       className={`p-2.5 border text-xs space-y-1 ${
                         isPromoted
                           ? "bg-emerald-50 border-2 border-[#0D6E6E]"
+                          : isCampus
+                          ? "bg-sky-50/70 border-sky-700"
                           : "bg-white border-slate-300"
                       }`}
                     >
@@ -476,19 +537,29 @@ export default function DemoMissionControlPage() {
                           className={`px-1.5 py-0.5 text-[10px] font-bold border ${
                             isPromoted
                               ? "bg-[#0D6E6E] text-white border-[#0D6E6E]"
+                              : isCampus
+                              ? "bg-sky-800 text-white border-sky-900"
                               : "bg-amber-100 text-[#B45309] border-[#B45309]"
                           }`}
                         >
-                          {isPromoted ? "تمت الترقية (PROMOTED)" : "بالانتظار (WAITING)"}
+                          {isPromoted
+                            ? "تمت الترقية (PROMOTED)"
+                            : WAITLIST_TIER_AR[w.tier] ?? w.tier}
                         </span>
                       </div>
+
+                      {w.campusRoleLabelAr && (
+                        <div className="text-[10px] font-bold text-sky-900">
+                          {w.campusRoleLabelAr}
+                        </div>
+                      )}
 
                       <div className="flex flex-wrap justify-between gap-2 text-[11px] text-slate-600 tabular-nums">
                         <span>
                           الموثوقية: <strong className="text-[#0D6E6E]">{w.patient.reliabilityScore}%</strong>
                         </span>
                         <span>
-                          نقاط الأولوية: <strong>{w.priorityScore}</strong>
+                          الأولوية: <strong>{w.priorityScore}</strong>
                         </span>
                         <span>{w.preferredDistrictAr}</span>
                       </div>

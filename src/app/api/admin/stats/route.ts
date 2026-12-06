@@ -6,6 +6,7 @@ import {
   WaitlistStatus,
 } from "@/generated/prisma/client";
 import { CLINICAL_CATEGORY_RULES } from "@/lib/engine/clinicalRules";
+import { calculateShiftPoolMetrics } from "@/lib/engine/shiftPool";
 
 export const dynamic = "force-dynamic";
 
@@ -21,6 +22,7 @@ export async function GET() {
       triageCases,
       clinics,
       recentLogs,
+      shiftPoolMetrics,
     ] = await Promise.all([
       prisma.triageCase.count(),
       prisma.triageCase.count({ where: { needsHitlReview: true } }),
@@ -38,6 +40,7 @@ export async function GET() {
         orderBy: { createdAt: "desc" },
         take: 15,
       }),
+      calculateShiftPoolMetrics(),
     ]);
 
     const statusCounts: Record<string, number> = {};
@@ -87,7 +90,9 @@ export async function GET() {
           hitlQueueCount,
           activeAppointments:
             (statusCounts[AppointmentStatus.SCHEDULED] ?? 0) +
-            (statusCounts[AppointmentStatus.CONFIRMED] ?? 0),
+            (statusCounts[AppointmentStatus.CONFIRMED] ?? 0) +
+            (statusCounts[AppointmentStatus.IN_TREATMENT] ?? 0),
+          inTreatmentAppointments: statusCounts[AppointmentStatus.IN_TREATMENT] ?? 0,
           completedAppointments: statusCounts[AppointmentStatus.COMPLETED] ?? 0,
           cancelledAppointments: cancelledTotal,
           waitingWaitlistCount,
@@ -98,6 +103,7 @@ export async function GET() {
         categoryDistribution,
         clinics,
         recentLogs,
+        shiftPoolMetrics,
       },
       { status: 200 }
     );

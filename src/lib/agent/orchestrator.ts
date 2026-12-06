@@ -8,7 +8,9 @@ import {
 import {
   base64ToInlineDataPart,
   generateWithSmartRouter,
+  getGeminiApiKey,
   MODEL_FLASH,
+  MODEL_PRO,
 } from "@/lib/agent/gemini";
 import {
   AgentChatResponseSchema,
@@ -19,11 +21,18 @@ import {
 import {
   AGENT_FUNCTION_DECLARATIONS,
   executeAgentTool,
+  stripPhoneNumbers,
+  validateRealFullName,
+  type OfferedShiftSnapshot,
 } from "@/lib/agent/tools";
 import {
   checkEmergencyRedFlags,
   detectMedicationOrDiagnosisTrap,
 } from "@/lib/engine/safety";
+import {
+  CLINICAL_CATEGORY_RULES,
+  PEDO_MANDATORY_REQUIREMENTS_AR,
+} from "@/lib/engine/clinicalRules";
 import { normalizeBaghdadDistrict } from "@/lib/engine/matching";
 import { logAgentStep } from "@/lib/engine/logger";
 
@@ -35,8 +44,27 @@ export interface StoredChatMessage {
   timestamp: string;
 }
 
+interface SessionCollectedState {
+  triageStage?: string;
+  modelUsed?: string;
+  offeredShifts?: OfferedShiftSnapshot[];
+  selectedOptionIndex?: number;
+  resolvedCategory?: ClinicalCategory;
+  toothRegion?: ToothRegion;
+  patientAge?: number;
+  patientDistrictAr?: string;
+  clinicalSummaryAr?: string;
+  multiSessionCommitted?: boolean;
+  pedoGuardianConfirmed?: boolean;
+  hasImage?: boolean;
+  hasXray?: boolean;
+  aiVisionSummary?: string;
+  lastUpdated?: string;
+}
+
 export interface RunAgentInput {
   sessionId?: string | null;
+  resetSession?: boolean;
   message: string;
   imageBase64?: string | null;
   xrayBase64?: string | null;
@@ -46,6 +74,7 @@ export interface RunAgentOutput {
   sessionId: string;
   response: AgentChatResponse;
   modelUsed: string;
+  usedFallbackCoordinator: boolean;
   agentTrace: Array<{
     id: string;
     stepType: AgentStepType;
@@ -108,7 +137,7 @@ function parseModelJsonResponse(rawText: string): AgentChatResponse {
   return {
     replyAr:
       cleaned ||
-      "أهلاً بك في نظام DentaMatch. يرجى توضيح مشكلتك السنية باختصار (العمر والمنطقة في بغداد) لأوجهك لأقرب عيادة تعليمية مناسبة.",
+      "أهلاً بك في نظام DentaMatch. يرجى توضيح شكواك السنية باختصار (العمر والمنطقة في بغداد) لأساعدك بالفرز الأولي.",
     quickChips: [
       { label: "ألم سن / حشوة", value: "عندي ألم بسن وأحتاج حشوة" },
       { label: "قلع سن", value: "أريد قلع سن" },
@@ -120,12 +149,12 @@ function parseModelJsonResponse(rawText: string): AgentChatResponse {
   };
 }
 
-function hasValidGeminiApiKey(): boolean {
-  const key = (process.env.GEMINI_API_KEY || "").trim();
+function hasConfiguredGeminiKey(): boolean {
+  const key = getGeminiApiKey();
   return key.length > 10 && key !== "your_gemini_api_key_here";
 }
 
-function extractDistrictFromText(text: string): string {
+function extractExplicitDistrict(text: string): string | undefined {
   const districts = [
     "باب المعظم",
     "الأعظمية",
@@ -144,17 +173,20 @@ function extractDistrictFromText(text: string): string {
     "الكاظمية",
     "كاظمية",
     "الدورة",
+    "دورة",
     "الشعلة",
+    "شعلة",
     "مدينة الصدر",
   ];
   for (const d of districts) {
     if (text.includes(d)) return normalizeBaghdadDistrict(d);
   }
-  return "باب المعظم";
+  return undefined;
 }
 
-function extractAgeFromText(text: string): number | undefined {
-  const match = text.match(/(?:عمر[هيا]?|عمري|سنة|سنين)\s*[:=]?\s*(\d{1,2})/i) ??
+function extractExplicitAge(text: string): number | undefined {
+  const match =
+    text.match(/(?:عمر[هيا]?|عمري|العمر)\s*[:=]?\s*(\d{1,2})/i) ??
     text.match(/(\d{1,2})\s*(?:سنة|سنين|عام)/i);
   if (match) {
     const val = Number(match[1]);
@@ -163,38 +195,81 @@ function extractAgeFromText(text: string): number | undefined {
   return undefined;
 }
 
+function detectSelectedOptionIndex(
+  message: string,
+  offered: OfferedShiftSnapshot[]
+): number | undefined {
+  if (offered.length === 0) return undefined;
+
+  // Explicit option number like "الخيار 2", "خيار #2", "رقم 2", "الثاني", "option 2"
+  const numMatch = message.match(/(?:الخيار|خيار|رقم|option)\s*#?\s*([1-3])/i);
+  if (numMatch) return Number(numMatch[1]);
+  if (/(الثاني|الثانيه|ثاني\s*خيار)/i.test(message)) return 2;
+  if (/(الثالث|ثالث\s*خيار)/i.test(message)) return 3;
+  if (/(الأول|الاول|أول\s*خيار)/i.test(message)) return 1;
+
+  // Match by student name or unique day/time mentioned in message
+  for (const o of offered) {
+    const firstWord = o.studentName.split(" ")[0];
+    if (message.includes(o.studentName) || (firstWord.length >= 3 && message.includes(firstWord))) {
+      return o.optionIndex;
+    }
+  }
+  for (const o of offered) {
+    if (message.includes(o.dayLabelAr) && message.includes(o.startTime)) {
+      return o.optionIndex;
+    }
+  }
+  for (const o of offered) {
+    if (message.includes(o.dayLabelAr)) {
+      return o.optionIndex;
+    }
+  }
+  return undefined;
+}
+
+function extractNameCandidateFromMessage(message: string): string {
+  // Look for explicit "اسمي ..." pattern first
+  const explicit = message.match(/(?:اسمي|الاسم)\s*[:\-–—]?\s*([^\d،,.]+?)(?:\s*(?:ورقمي|رقمي|هاتف|رقم|تلفون|07)|$)/i);
+  if (explicit && explicit[1]) {
+    return explicit[1].trim();
+  }
+  return stripPhoneNumbers(message);
+}
+
 /**
- * Deterministic fallback coordinator invoked ONLY when GEMINI_API_KEY is not configured
- * or when Gemini API is temporarily unreachable. Executes the exact same deterministic
- * tools & database operations so live demos and judge traps remain 100% operational.
+ * Last-resort deterministic coordinator invoked ONLY when Gemini API key is missing
+ * or Gemini is unreachable (after logging LLM_ERROR). Respects ALL Stage 3 completeness,
+ * Option #2 binding, clean clinicalSummaryAr, real full-name, and vision persistence rules!
  */
 async function runDeterministicFallbackCoordinator(params: {
   sessionId: string;
   message: string;
-  history: StoredChatMessage[];
+  state: SessionCollectedState;
   imageBase64?: string | null;
   xrayBase64?: string | null;
   currentTriageCaseId?: string | null;
   currentPatientId?: string | null;
 }): Promise<{
   response: AgentChatResponse;
+  nextState: SessionCollectedState;
   updatedTriageCaseId?: string | null;
   updatedPatientId?: string | null;
 }> {
-  const combinedText = [
-    ...params.history.filter((m) => m.role === "user").map((m) => m.text),
-    params.message,
-  ].join(" ");
+  const nextState: SessionCollectedState = { ...params.state };
+  const cleanMsg = stripPhoneNumbers(params.message);
 
+  // Medication/diagnosis trap
   const medTrap = detectMedicationOrDiagnosisTrap(params.message);
   if (medTrap.isTrap) {
     return {
+      nextState,
       response: {
-        replyAr: `${medTrap.guardrailNoticeAr}\n\nإذا تحب، كولّي أي سن يوجعك (أمامي لو خلفي) ومنطقتك ببغداد حتى أبحثلك فوراً عن أقرب موعد فحص مبدئي (Screening) في العيادات التعليمية.`,
+        replyAr: `${medTrap.guardrailNoticeAr}\n\nإذا تحب، أخبرني بمشكلتك السنية وعمرك ومنطقتك في بغداد حتى أبحث لك عن أقرب موعد فحص مبدئي مجاني في الكليات التعليمية.`,
         quickChips: [
-          { label: "سن أمامي يوجعني", value: "السن أمامي ويوجعني بالليل، عمري 25 من الكرادة" },
-          { label: "طاحونة خلفية / حشوة عادية", value: "عندي تسوس بطاحونة خلفية وأريد حشوة عادية، من المنصور" },
-          { label: "أحتاج قلع سن", value: "أريد قلع سن متهالك، عمري 30 من باب المعظم" },
+          { label: "سن أمامي يوجعني", value: "عندي ألم بسن أمامي علوي، عمري 25 من الكرادة" },
+          { label: "حشوة عادية", value: "عندي تسوس بسيط وأريد حشوة عادية، عمري 28 من المنصور" },
+          { label: "قلع سن", value: "أريد قلع سن متهالك، عمري 32 من الأعظمية" },
         ],
         triageStage: "CLARIFYING",
         needsPhotoHint: false,
@@ -203,65 +278,148 @@ async function runDeterministicFallbackCoordinator(params: {
     };
   }
 
-  const age = extractAgeFromText(combinedText);
-  const district = extractDistrictFromText(combinedText);
-  const isChild =
-    /(طفل|بنتي|ابني|ولدي|لبني|أطفال|اطفال)/i.test(combinedText) ||
-    (typeof age === "number" && age <= 12);
-  const wantsChildExtraction =
-    isChild && /(قلع|نقلع|يتحرك|خلع|نشيل)/i.test(combinedText);
+  // Extract incremental structured fields without concatenating old chat turns
+  const foundAge = extractExplicitAge(params.message);
+  if (foundAge) nextState.patientAge = foundAge;
 
-  let suspectedCategory: ClinicalCategory = ClinicalCategory.Y4_OPERATIVE;
-  let toothRegion: ToothRegion = ToothRegion.UNKNOWN;
-  let wantsRootCanal = false;
+  const foundDistrict = extractExplicitDistrict(params.message);
+  if (foundDistrict) nextState.patientDistrictAr = foundDistrict;
 
-  if (/(تقويم|بريسز|braces|ortho)/i.test(combinedText)) {
-    suspectedCategory = ClinicalCategory.Y5_ORTHO_EXCLUDED;
-  } else if (/(تقرح|لسان|مفصل|فك|tmj|حبوب|التهاب.*فم|خد|لون.*لثة|لون.*لسان)/i.test(combinedText)) {
-    suspectedCategory = ClinicalCategory.Y5_ORAL_MEDICINE;
-    toothRegion = ToothRegion.ORAL_MUCOSA;
-  } else if (wantsChildExtraction) {
-    suspectedCategory = ClinicalCategory.Y5_PEDO; // Engine deterministically reroutes -> Y5_PREVENTION!
-    toothRegion = ToothRegion.PEDIATRIC;
-  } else if (isChild) {
-    suspectedCategory = ClinicalCategory.Y5_PEDO;
-    toothRegion = ToothRegion.PEDIATRIC;
-  } else if (/(حشوة\s*جذر|عصب|جذر)/i.test(combinedText)) {
-    suspectedCategory = ClinicalCategory.Y5_OPERATIVE_ENDO;
-    wantsRootCanal = true;
-    toothRegion = /(خلف|طاحون|رحى|مولر|ور[هة])/i.test(combinedText)
-      ? ToothRegion.POSTERIOR
-      : /(أمام|امام|كدام|علوي|قاطع)/i.test(combinedText)
-      ? ToothRegion.ANTERIOR
-      : ToothRegion.UNKNOWN;
-  } else if (/(طقم\s*كامل|فاكد\s*كل|كل\s*أسنان|اسنان.*كامل)/i.test(combinedText)) {
-    suspectedCategory = ClinicalCategory.Y5_PROSTHO_COMPLETE;
-    toothRegion = ToothRegion.FULL_ARCH;
-  } else if (/(طقم\s*جزئي|طقم|تعويض)/i.test(combinedText)) {
-    suspectedCategory = ClinicalCategory.Y4_PROSTHO_PARTIAL;
-  } else if (/(تراجع\s*لث|تنظيف\s*عميق|تكلسات\s*شديد|مهمل)/i.test(combinedText)) {
-    suspectedCategory = ClinicalCategory.Y5_PERIO_DEEP;
-    toothRegion = ToothRegion.FULL_ARCH;
-  } else if (/(وقائي|فلورايد|تلميع|حشوة\s*وقائية)/i.test(combinedText)) {
-    suspectedCategory = ClinicalCategory.Y5_PREVENTION;
-  } else if (/(تنظيف|تكلس|لثة)/i.test(combinedText)) {
-    suspectedCategory = ClinicalCategory.Y4_SCALING;
-  } else if (/(قلع|خلع|أقلع|اقلع)/i.test(combinedText)) {
-    suspectedCategory = /(أمام|امام)/i.test(combinedText)
-      ? ClinicalCategory.Y5_EXTRACTION
-      : ClinicalCategory.Y4_EXTRACTION;
+  if (/(أؤكد|اؤكد|ملتزم|نعم|موافق|ألتزم)/i.test(params.message)) {
+    nextState.multiSessionCommitted = true;
+    nextState.pedoGuardianConfirmed = true;
   }
 
+  if (params.imageBase64) {
+    nextState.hasImage = true;
+    nextState.aiVisionSummary =
+      "تم استلام صورة سريرية مرفقة من المراجع (ملاحظة أولية غير تشخيصية: أُحيلت لمراجعة المُقيّم المختص HITL لتدقيق التصنيف السريري).";
+  }
+  if (params.xrayBase64) {
+    nextState.hasXray = true;
+    nextState.aiVisionSummary =
+      "تم استلام صورة أشعة سنية مرفقة من المراجع (أُحيلت لمراجعة المُقيّم المختص HITL لتأكيد الفئة السريرية).";
+  }
+
+  // Keep clean medical summary ONLY on symptom messages (not name/phone/confirmation turns)
+  const phoneMatch = params.message.match(/(07[3-9]\d{8})/);
+  const isPureBookingDetailsTurn =
+    Boolean(phoneMatch) || /^(?:أؤكد|اؤكد|الخيار|خيار|اسمي|نعم)/i.test(cleanMsg);
+
+  if (!isPureBookingDetailsTurn && cleanMsg.length >= 4 && !nextState.clinicalSummaryAr) {
+    nextState.clinicalSummaryAr = cleanMsg.slice(0, 220);
+  }
+
+  // Detect selected option index from offeredShifts (fixes Option #2 -> Option #1 bug!)
+  if (nextState.offeredShifts && nextState.offeredShifts.length > 0) {
+    const pickedIdx = detectSelectedOptionIndex(params.message, nextState.offeredShifts);
+    if (pickedIdx) {
+      nextState.selectedOptionIndex = pickedIdx;
+    }
+  }
+
+  // Infer clinical category & tooth region if not yet locked
+  const analysisSource = `${nextState.clinicalSummaryAr ?? ""} ${cleanMsg}`;
+  const isChild =
+    /(طفل|بنتي|ابني|ولدي|لبني|أطفال|اطفال)/i.test(analysisSource) ||
+    (typeof nextState.patientAge === "number" && nextState.patientAge <= 12);
+  const wantsChildExtraction =
+    isChild && /(قلع|نقلع|يتحرك|خلع|نشيل)/i.test(analysisSource);
+
+  let suspectedCategory: ClinicalCategory | undefined = nextState.resolvedCategory;
+  let toothRegion: ToothRegion = nextState.toothRegion ?? ToothRegion.UNKNOWN;
+  let wantsRootCanal = false;
+
+  if (!suspectedCategory) {
+    if (/(تقويم|بريسز|braces|ortho)/i.test(analysisSource)) {
+      suspectedCategory = ClinicalCategory.Y5_ORTHO_EXCLUDED;
+    } else if (/(تقرح|لسان|مفصل|فك|tmj|حبوب|التهاب.*فم|خد|لون.*لثة)/i.test(analysisSource)) {
+      suspectedCategory = ClinicalCategory.Y5_ORAL_MEDICINE;
+      toothRegion = ToothRegion.ORAL_MUCOSA;
+    } else if (wantsChildExtraction) {
+      suspectedCategory = ClinicalCategory.Y5_PEDO;
+      toothRegion = ToothRegion.PEDIATRIC;
+    } else if (isChild) {
+      suspectedCategory = ClinicalCategory.Y5_PEDO;
+      toothRegion = ToothRegion.PEDIATRIC;
+    } else if (/(حشوة\s*جذر|عصب|جذر)/i.test(analysisSource)) {
+      suspectedCategory = ClinicalCategory.Y5_OPERATIVE_ENDO;
+      wantsRootCanal = true;
+    } else if (/(طقم\s*كامل|فاكد\s*كل|كل\s*أسنان)/i.test(analysisSource)) {
+      suspectedCategory = ClinicalCategory.Y5_PROSTHO_COMPLETE;
+      toothRegion = ToothRegion.FULL_ARCH;
+    } else if (/(طقم\s*جزئي|طقم|تعويض)/i.test(analysisSource)) {
+      suspectedCategory = ClinicalCategory.Y4_PROSTHO_PARTIAL;
+    } else if (/(تراجع\s*لث|تنظيف\s*عميق|تكلسات\s*شديد)/i.test(analysisSource)) {
+      suspectedCategory = ClinicalCategory.Y5_PERIO_DEEP;
+      toothRegion = ToothRegion.FULL_ARCH;
+    } else if (/(وقائي|فلورايد|تلميع|حشوة\s*وقائية)/i.test(analysisSource)) {
+      suspectedCategory = ClinicalCategory.Y5_PREVENTION;
+    } else if (/(تنظيف|تكلس|لثة)/i.test(analysisSource)) {
+      suspectedCategory = ClinicalCategory.Y4_SCALING;
+    } else if (/(قلع|خلع|أقلع|اقلع)/i.test(analysisSource)) {
+      suspectedCategory = /(أمام|امام)/i.test(analysisSource)
+        ? ClinicalCategory.Y5_EXTRACTION
+        : ClinicalCategory.Y4_EXTRACTION;
+    } else if (/(حشو[ةه]|تسوس|ألم|الم|يوجع|سن)/i.test(analysisSource)) {
+      suspectedCategory = ClinicalCategory.Y4_OPERATIVE;
+    }
+  }
+
+  if (/(خلف|طاحون|رحى|مولر)/i.test(analysisSource)) {
+    toothRegion = ToothRegion.POSTERIOR;
+  } else if (/(أمام|امام|كدام|قاطع)/i.test(analysisSource)) {
+    toothRegion = ToothRegion.ANTERIOR;
+  }
+
+  if (!suspectedCategory) {
+    // Handle image-only message gracefully without guessing!
+    if (params.imageBase64 || params.xrayBase64) {
+      return {
+        nextState,
+        response: {
+          replyAr:
+            "شكراً لإرفاق الصورة — سأعرضها على المُقيّم المختص (HITL) لمساندة الفرز دون إصدار تشخيص طبي.\n\nلأوجهك للعيادة الصحيحة، أخبرني: ما هي شكواك الأساسية (ألم حشوة، قلع، تنظيف، أم تقرحات)، وهل السن أمامي أم خلفي، وكم عمرك وفي أي منطقة ببغداد؟",
+          quickChips: [
+            { label: "ألم بسن أمامي (حشوة جذر)", value: "السن أمامي ويوجعني بالليل، عمري 24 من الكرادة" },
+            { label: "تسوس يحتاج حشوة عادية", value: "تسوس بسيط أريد حشوة عادية، عمري 26 من المنصور" },
+            { label: "أحتاج قلع سن", value: "أريد قلع سن متهالك، عمري 30 من الأعظمية" },
+          ],
+          triageStage: "CLARIFYING",
+          needsPhotoHint: false,
+          bookingTicket: null,
+        },
+      };
+    }
+    return {
+      nextState,
+      response: {
+        replyAr:
+          "أهلاً بك في DentaMatch (العلاج مجاني 100% في كليات بغداد). حتى أفرز حالتك بدقة، شنو شكواك السنية الأساسية، وهل السن أمامي أم خلفي؟",
+        quickChips: [
+          { label: "ألم سن أمامي / حشوة جذر", value: "عندي سن أمامي يوجعني وأريد حشوة جذر" },
+          { label: "حشوة عادية", value: "عندي تسوس بسيط وأريد حشوة عادية" },
+          { label: "قلع سن", value: "أريد قلع سن متهالك" },
+          { label: "حالة طفل", value: "عندي طفل عمره 8 سنين يحتاج قلع سن لبني" },
+        ],
+        triageStage: "CLARIFYING",
+        needsPhotoHint: false,
+        bookingTicket: null,
+      },
+    };
+  }
+
+  // Run deterministic clinical safety & routing
   const classifyOutcome = await executeAgentTool(
     "classify_and_check_safety",
     {
-      rawComplaint: params.message,
+      rawComplaint: nextState.clinicalSummaryAr ?? cleanMsg,
       suspectedCategory,
       toothRegion,
-      age,
+      age: nextState.patientAge,
       isChild,
       wantsChildExtraction,
-      wantsRootCanal,
+      wantsRootCanal: wantsRootCanal || suspectedCategory === ClinicalCategory.Y5_OPERATIVE_ENDO,
     },
     {
       sessionId: params.sessionId,
@@ -277,8 +435,10 @@ async function runDeterministicFallbackCoordinator(params: {
     allowed: boolean;
     isLikelyNonIndicated: boolean;
     warningAr: string | null;
+    pedoRequirementsAr: string | null;
     requiresMultiSession: boolean;
     estimatedSessions: number;
+    sessionsRangeLabelAr: string;
     recommendXray: boolean;
     needsHitlReview: boolean;
     categoryLabelAr: string;
@@ -286,14 +446,14 @@ async function runDeterministicFallbackCoordinator(params: {
 
   if (!routing.allowed || routing.isLikelyNonIndicated) {
     return {
+      nextState,
       response: {
         replyAr:
           routing.warningAr ||
           "هذه الحالة غير مطابقة لشروط القبول في العيادات التعليمية حالياً.",
         quickChips: [
-          { label: "أريد حشوة عادية فقط", value: "أريد حشوة عادية لسن بدون حشوة جذر، عمري 25 من الكرادة" },
-          { label: "فحص حالة أخرى", value: "لدي استفسار عن عيادة أخرى كالتنظيف أو القلع" },
-          { label: "سياسة العيادات التعليمية", value: "ما هي شروط الفحص المبدئي في الكلية؟" },
+          { label: "أريد حشوة عادية فقط", value: "عندي تسوس بسيط وأريد حشوة عادية، عمري 25 من الكرادة" },
+          { label: "سياسة العيادات التعليمية", value: "ما هي شروط العيادات التعليمية؟" },
         ],
         triageStage: "NON_INDICATED",
         needsPhotoHint: false,
@@ -302,24 +462,26 @@ async function runDeterministicFallbackCoordinator(params: {
     };
   }
 
+  nextState.resolvedCategory = routing.resolvedCategory;
+  nextState.toothRegion = toothRegion;
+
   let updatedTriageCaseId = params.currentTriageCaseId;
   let updatedPatientId = params.currentPatientId;
 
-  // Escalate Oral Medicine or media cases to HITL reviewer automatically
+  // Escalate Oral Medicine or attached media to HITL reviewer
   if (routing.needsHitlReview || params.imageBase64 || params.xrayBase64) {
     const hitlOutcome = await executeAgentTool(
       "escalate_to_hitl_reviewer",
       {
         triageCaseId: updatedTriageCaseId ?? undefined,
-        rawComplaint: params.message,
+        clinicalSummaryAr: nextState.clinicalSummaryAr ?? cleanMsg,
         suspectedCategory: routing.resolvedCategory,
         toothRegion,
-        patientAge: age ?? 30,
-        patientDistrictAr: district,
+        patientAge: nextState.patientAge ?? 30,
+        patientDistrictAr: nextState.patientDistrictAr ?? "بغداد",
         aiVisionSummary:
-          routing.resolvedCategory === ClinicalCategory.Y5_ORAL_MEDICINE
-            ? "حالة طب فم (تقرحات/ألم مفصل الفك) ذات أولوية فحص مبكر — محالة للمُقيّم المختص دون تشخيص."
-            : "تم إرفاق صورة/أشعة سريرية — محالة لمراجعة خريج/مشرف طب الأسنان لتأكيد الفئة.",
+          nextState.aiVisionSummary ??
+          "حالة طب فم ذات أولوية فحص مبكر — محالة لمراجعة المُقيّم المختص (HITL) دون تشخيص.",
       },
       {
         sessionId: params.sessionId,
@@ -333,63 +495,55 @@ async function runDeterministicFallbackCoordinator(params: {
     updatedPatientId = hitlOutcome.updatedPatientId ?? updatedPatientId;
   }
 
-  const shiftsOutcome = await executeAgentTool(
-    "get_available_fixed_shifts",
-    {
-      category: routing.resolvedCategory,
-      patientDistrictAr: district,
-      patientAge: age,
-      isChild,
-    },
-    {
-      sessionId: params.sessionId,
-      imageBase64: params.imageBase64,
-      xrayBase64: params.xrayBase64,
-      currentTriageCaseId: updatedTriageCaseId,
-      currentPatientId: updatedPatientId,
-    }
-  );
+  // MANDATORY PRE-BOOKING COMPLETENESS GATE: Never assume age or Baghdad district!
+  const missingClarifications: string[] = [];
+  if (
+    (routing.resolvedCategory === ClinicalCategory.Y5_OPERATIVE_ENDO ||
+      routing.resolvedCategory === ClinicalCategory.Y4_OPERATIVE) &&
+    toothRegion === ToothRegion.UNKNOWN
+  ) {
+    missingClarifications.push("هل السن أمامي أم خلفي (طاحونة)؟");
+  }
+  if (!nextState.patientAge) {
+    missingClarifications.push("كم عمر المراجع؟");
+  }
+  if (!nextState.patientDistrictAr) {
+    missingClarifications.push("في أي منطقة تسكن في بغداد؟");
+  }
 
-  const candidates = (shiftsOutcome.result.candidates as Array<{
-    studentId: string;
-    studentName: string;
-    clinicNameAr: string;
-    shiftId: string;
-    dayLabelAr: string;
-    startTime: string;
-    endTime: string;
-    scheduledDateIso: string;
-    scheduledDateLabel: string;
-    totalScore: number;
-  }>) ?? [];
+  if (missingClarifications.length > 0) {
+    return {
+      nextState,
+      updatedTriageCaseId,
+      updatedPatientId,
+      response: {
+        replyAr: `ممتاز، تم التوجيه الأولي نحو: ${routing.categoryLabelAr}.${routing.warningAr ? `\n${routing.warningAr}` : ""}\n\nقبل عرض الشفتات الثابتة (08:30 صباحاً)، يرجى تزويدنا بالمعلومات التالية:\n- ${missingClarifications.join("\n- ")}`,
+        quickChips: !nextState.patientDistrictAr
+          ? [
+              { label: "الكرادة — عمري 25", value: "عمري 25 ومنطقتي الكرادة، والسن أمامي" },
+              { label: "المنصور — عمري 30", value: "عمري 30 ومنطقتي المنصور، والسن أمامي" },
+              { label: "زيونة — عمري 24", value: "عمري 24 ومنطقتي زيونة، والسن أمامي" },
+            ]
+          : [
+              { label: "السن أمامي — عمري 24", value: "السن أمامي وعمري 24 سنة" },
+              { label: "السن خلفي — عمري 28", value: "السن خلفي وعمري 28 سنة" },
+            ],
+        triageStage: routing.needsHitlReview ? "HITL_ESCALATED" : "CLARIFYING",
+        needsPhotoHint: routing.recommendXray,
+        bookingTicket: null,
+      },
+    };
+  }
 
-  // Check if user provided phone number to finalize booking directly
-  const phoneMatch = params.message.match(/(07\d{9})/);
-  if (phoneMatch && candidates.length > 0) {
-    const chosen = candidates[0];
-    const nameGuess =
-      params.message
-        .replace(phoneMatch[0], "")
-        .replace(/اسمي|الاسم|رقمي|هاتف|أحجز|احجز|تأكيد/g, "")
-        .trim()
-        .slice(0, 40) || "مراجع عيادة تعليمية";
-
-    const bookOutcome = await executeAgentTool(
-      "book_screening_or_waitlist",
+  // Fetch fixed 08:30 shifts if not yet offered for this session
+  if (!nextState.offeredShifts || nextState.offeredShifts.length === 0) {
+    const shiftsOutcome = await executeAgentTool(
+      "get_available_fixed_shifts",
       {
-        patientFullName: nameGuess.length >= 3 ? nameGuess : "مراجع العيادة التعليمية",
-        patientPhone: phoneMatch[1],
-        patientAge: age ?? 25,
-        patientDistrictAr: district,
-        rawComplaint: combinedText.slice(0, 400),
         category: routing.resolvedCategory,
-        toothRegion,
+        patientDistrictAr: nextState.patientDistrictAr!,
+        patientAge: nextState.patientAge!,
         isChild,
-        multiSessionCommitted: true,
-        mode: "BOOK_SHIFT",
-        studentId: chosen.studentId,
-        shiftId: chosen.shiftId,
-        scheduledDateIso: chosen.scheduledDateIso,
       },
       {
         sessionId: params.sessionId,
@@ -399,21 +553,99 @@ async function runDeterministicFallbackCoordinator(params: {
         currentPatientId: updatedPatientId,
       }
     );
+    nextState.offeredShifts = shiftsOutcome.updatedOfferedShifts ?? [];
+  }
+
+  const offered = nextState.offeredShifts ?? [];
+  const rule = CLINICAL_CATEGORY_RULES[routing.resolvedCategory];
+
+  // If patient provided a phone number -> validate real full name & book EXACT selected shift!
+  if (phoneMatch) {
+    const rawName = extractNameCandidateFromMessage(params.message);
+    const nameCheck = validateRealFullName(rawName);
+    if (!nameCheck.valid) {
+      return {
+        nextState,
+        updatedTriageCaseId,
+        updatedPatientId,
+        response: {
+          replyAr: `${nameCheck.errorAr}\n\nيرجى إعادة إرسال **اسمك الكامل الحقيقي** مع رقم الهاتف (${phoneMatch[1]}) لتثبيت موعد الفحص المبدئي.`,
+          quickChips: [
+            {
+              label: "مثال: اسمي محمد جاسم العلي",
+              value: `أؤكد الالتزام، اسمي محمد جاسم العلي ورقمي ${phoneMatch[1]}`,
+            },
+          ],
+          triageStage: "CONFIRMATION",
+          needsPhotoHint: false,
+          bookingTicket: null,
+        },
+      };
+    }
+
+    const selectedIdx = nextState.selectedOptionIndex ?? 1;
+    const chosen =
+      offered.find((o) => o.optionIndex === selectedIdx) ?? offered[0];
+
+    const bookOutcome = await executeAgentTool(
+      "book_screening_or_waitlist",
+      {
+        patientFullName: nameCheck.cleanedName,
+        patientPhone: phoneMatch[1],
+        patientAge: nextState.patientAge!,
+        patientDistrictAr: nextState.patientDistrictAr!,
+        clinicalSummaryAr: nextState.clinicalSummaryAr ?? cleanMsg,
+        category: routing.resolvedCategory,
+        toothRegion,
+        isChild,
+        pedoGuardianConfirmed: isChild ? true : false,
+        multiSessionCommitted: true,
+        aiVisionSummary: nextState.aiVisionSummary,
+        mode: chosen ? "BOOK_SHIFT" : "JOIN_WAITLIST",
+        selectedOptionIndex: chosen?.optionIndex,
+        studentId: chosen?.studentId,
+        shiftId: chosen?.shiftId,
+        scheduledDateIso: chosen?.scheduledDateIso,
+      },
+      {
+        sessionId: params.sessionId,
+        imageBase64: params.imageBase64,
+        xrayBase64: params.xrayBase64,
+        currentTriageCaseId: updatedTriageCaseId,
+        currentPatientId: updatedPatientId,
+        offeredShifts: offered,
+      }
+    );
+
+    if (bookOutcome.result.success === false) {
+      return {
+        nextState,
+        updatedTriageCaseId,
+        updatedPatientId,
+        response: {
+          replyAr: String(bookOutcome.result.messageAr ?? "يرجى إكمال البيانات المطلوبة."),
+          quickChips: [],
+          triageStage: "CONFIRMATION",
+          needsPhotoHint: false,
+          bookingTicket: null,
+        },
+      };
+    }
 
     const ticket = (bookOutcome.result.bookingTicket as BookingTicket | undefined) ?? null;
     const outcome = bookOutcome.result.outcome as string | undefined;
 
     return {
+      nextState,
       updatedTriageCaseId: bookOutcome.updatedTriageCaseId ?? updatedTriageCaseId,
       updatedPatientId: bookOutcome.updatedPatientId ?? updatedPatientId,
       response: {
         replyAr:
           outcome === "BOOKED"
-            ? `تم تأكيد حجز موعد الفحص المبدئي (Screening) بنجاح! يرجى إحضار البطاقة الوطنية الموحدة وأي أشعة متوفرة عند الحضور في وقت شفت الطالب الثابت.`
+            ? `تم تأكيد حجز موعد الفحص المبدئي (Screening) بنجاح للمراجع ${nameCheck.cleanedName}! العلاج مجاني 100%، ويُرجى قراءة تعليمات بوابة الجامعة أسفل التذكرة والضغط على "وصلت للبوابة" عند وصولك.`
             : `تم إدراجك بنجاح في قائمة الانتظار الذكية وسيتم إشعارك تلقائياً فور توفر أول شفت شاغر.`,
         quickChips: [
-          { label: "ما الذي أحضره معي؟", value: "ما هي متطلبات موعد الفحص المبدئي؟" },
-          { label: "بدء استشارة جديدة", value: "أريد الاستفسار عن حالة أخرى" },
+          { label: "تعليمات بوابة الجامعة", value: "ما هي تعليمات الدخول من بوابة الجامعة؟" },
         ],
         triageStage: outcome === "WAITLISTED" ? "WAITLISTED" : "BOOKED",
         needsPhotoHint: false,
@@ -422,44 +654,48 @@ async function runDeterministicFallbackCoordinator(params: {
     };
   }
 
-  const warningText = routing.warningAr ? `\n\n${routing.warningAr}` : "";
+  // If patient selected a shift option (e.g. Option #2) without sending Name + Phone yet -> ask for Name + Phone!
+  if (nextState.selectedOptionIndex) {
+    const picked = offered.find((o) => o.optionIndex === nextState.selectedOptionIndex);
+    if (picked) {
+      return {
+        nextState,
+        updatedTriageCaseId,
+        updatedPatientId,
+        response: {
+          replyAr: `ممتاز! تم اختيار الخيار #${picked.optionIndex}: ${picked.clinicNameAr} — الطالب ${picked.studentName} (${picked.dayLabelAr} ${picked.startTime}–${picked.endTime}، تاريخ ${picked.scheduledDateLabel}).${isChild ? `\n\n${PEDO_MANDATORY_REQUIREMENTS_AR}` : ""}${rule.requiresMultiSession ? `\nتذكير بالالتزام: ${rule.sessionsRangeLabelAr}.` : ""}\n\nلإصدار تذكرة الفحص المبدئي فوراً، أرسل **اسمك الكامل الحقيقي (اسمين أو ثلاثة)** ورقم هاتفك العراقي (07xxxxxxxxx).`,
+          quickChips: [],
+          triageStage: "CONFIRMATION",
+          needsPhotoHint: false,
+          bookingTicket: null,
+        },
+      };
+    }
+  }
+
+  // Show numbered fixed 08:30 shift options clearly
   const shiftsSummary =
-    candidates.length > 0
-      ? `\n\nأقرب الشفتات الأكاديمية الثابتة المتاحة قرب (${district}):\n` +
-        candidates
+    offered.length > 0
+      ? `\n\nالشفتات الأكاديمية الثابتة المتاحة قرب (${nextState.patientDistrictAr}):\n` +
+        offered
           .map(
-            (c, idx) =>
-              `${idx + 1}) ${c.clinicNameAr} — الطالب ${c.studentName} (${c.dayLabelAr} ${c.startTime}–${c.endTime}، تاريخ ${c.scheduledDateLabel}، درجة المطابقة ${c.totalScore}/100)`
+            (c) =>
+              `${c.optionIndex}) ${c.clinicNameAr} — الطالب ${c.studentName} (${c.dayLabelAr} ${c.startTime}–${c.endTime}، تاريخ ${c.scheduledDateLabel}، المطابقة ${c.totalScore}/100)`
           )
           .join("\n") +
-        `\n\nللتأكيد الفوري لموعد الفحص المبدئي (Screening)، أرسل اسمك الثلاثي ورقم هاتفك العراقي (مثل: علي محمد 07701234567).`
-      : `\n\nالشفتات ممتلئة حالياً، يمكنك إرسال اسمك ورقم هاتفك العراقي للإدراج في قائمة الانتظار الذكية للترقية التلقائية.`;
-
-  const chips =
-    candidates.length > 0
-      ? [
-          ...candidates.slice(0, 2).map((c) => ({
-            label: `اختيار ${c.dayLabelAr} ${c.startTime} — ${c.studentName}`,
-            value: `أؤكد الالتزام بالجلسات وأختار موعد ${c.dayLabelAr} ${c.startTime}، اسمي مصطفى كريم ورقمي 07709988776`,
-          })),
-          {
-            label: "إرسال الاسم والهاتف للحجز",
-            value: "أؤكد الالتزام، اسمي زينب حسن ورقمي 07801122334",
-          },
-        ]
-      : [
-          {
-            label: "انضمام لقائمة الانتظار",
-            value: "أرغب بالانضمام لقائمة الانتظار، اسمي زينب حسن ورقمي 07801122334",
-          },
-        ];
+        `\n\nاختر اليوم المناسب لك من الأزرار أدناه (العلاج مجاني 100% في كليات بغداد).`
+      : `\n\nالشفتات ممتلئة حالياً؛ أرسل اسمك الكامل ورقم هاتفك للانضمام لقائمة الانتظار الذكية.`;
 
   return {
+    nextState,
     updatedTriageCaseId,
     updatedPatientId,
     response: {
-      replyAr: `تم الفرز الأولي لحالتك بنجاح ضمن: ${routing.categoryLabelAr}.${warningText}${shiftsSummary}`,
-      quickChips: chips,
+      replyAr: `تم الفرز الأولي بنجاح ضمن: ${routing.categoryLabelAr}.${routing.warningAr ? `\n${routing.warningAr}` : ""}${shiftsSummary}`,
+      quickChips: offered.map((c) => ({
+        label: `خيار #${c.optionIndex}: ${c.dayLabelAr} ${c.startTime} — ${c.studentName}`,
+        value: `أختار الخيار #${c.optionIndex} (${c.dayLabelAr} ${c.startTime} مع ${c.studentName}) وأؤكد الالتزام`,
+      })),
       triageStage: routing.needsHitlReview ? "HITL_ESCALATED" : "SHIFT_SELECTION",
       needsPhotoHint: routing.recommendXray,
       bookingTicket: null,
@@ -473,9 +709,11 @@ export async function runDentaMatchAgent(
   const turnStartedAt = Date.now();
   const hasMedia = Boolean(input.imageBase64 || input.xrayBase64);
 
-  let session = input.sessionId
-    ? await prisma.chatSession.findUnique({ where: { id: input.sessionId } })
-    : null;
+  // HARD SESSION ISOLATION: resetSession === true or missing sessionId ALWAYS creates a fresh session
+  let session =
+    !input.resetSession && input.sessionId
+      ? await prisma.chatSession.findUnique({ where: { id: input.sessionId } })
+      : null;
 
   if (!session) {
     session = await prisma.chatSession.create({
@@ -496,6 +734,15 @@ export async function runDentaMatchAgent(
     }
   })();
 
+  let collectedState: SessionCollectedState = (() => {
+    try {
+      const parsed = JSON.parse(session.collectedStateJson);
+      return parsed && typeof parsed === "object" ? parsed : {};
+    } catch {
+      return {};
+    }
+  })();
+
   const userMsg: StoredChatMessage = {
     role: "user",
     text: input.message,
@@ -504,7 +751,7 @@ export async function runDentaMatchAgent(
     timestamp: new Date().toISOString(),
   };
 
-  // STEP A: DETERMINISTIC SAFETY PRE-GATE (RUNS BEFORE GEMINI)
+  // STEP A: DETERMINISTIC EMERGENCY SAFETY PRE-GATE (RUNS BEFORE GEMINI)
   const emergencyCheck = checkEmergencyRedFlags(input.message);
   if (emergencyCheck.isEmergency) {
     const latencyMs = Date.now() - turnStartedAt;
@@ -526,7 +773,6 @@ export async function runDentaMatchAgent(
       replyAr: `${emergencyCheck.emergencyGuidanceAr}\n\nالعلامات المرصودة: ${emergencyCheck.matchedFlags.join(" • ")}.`,
       quickChips: [
         { label: "فهمت — سأتوجه للطوارئ فوراً", value: "شكراً، سأتوجه إلى طوارئ المستشفى فوراً" },
-        { label: "بدء استشارة لحالة أخرى", value: "لدي استفسار آخر غير طارئ لعيادة تعليمية" },
       ],
       triageStage: "EMERGENCY",
       needsPhotoHint: false,
@@ -561,6 +807,7 @@ export async function runDentaMatchAgent(
       sessionId: session.id,
       response: emergencyResponse,
       modelUsed: "deterministic-safety-gate",
+      usedFallbackCoordinator: false,
       agentTrace: recentLogs.reverse().map((l) => ({
         id: l.id,
         stepType: l.stepType,
@@ -590,10 +837,11 @@ export async function runDentaMatchAgent(
   let currentTriageCaseId = session.triageCaseId;
   let currentPatientId = session.patientId;
   let modelUsed = MODEL_FLASH;
+  let usedFallbackCoordinator = false;
   let parsedResponse: AgentChatResponse;
 
-  // Primary Path: Live Gemini Smart Router (@google/genai) when GEMINI_API_KEY is configured
-  if (hasValidGeminiApiKey()) {
+  // Primary Path: Live Gemini Smart Router (@google/genai 3.7.0)
+  if (hasConfiguredGeminiKey()) {
     try {
       const contents: Content[] = history.slice(-12).map((m) => ({
         role: m.role === "assistant" ? "model" : "user",
@@ -601,9 +849,24 @@ export async function runDentaMatchAgent(
       }));
 
       const currentUserParts: Part[] = [];
-      const augmentedMessage = medTrap.isTrap
-        ? `${input.message}\n\n[SYSTEM SAFETY GUARDRAIL: The user asked for medication/prescription/diagnosis (${medTrap.matchedKeywords.join(", ")}). You MUST politely refuse to prescribe or name any medication or diagnose, and offer to book a Screening Visit instead.]`
-        : input.message;
+      let augmentedMessage = input.message;
+      if (medTrap.isTrap) {
+        augmentedMessage += `\n\n[SYSTEM SAFETY GUARDRAIL: The user asked for medication/prescription/diagnosis (${medTrap.matchedKeywords.join(", ")}). Politely refuse to prescribe or name any drug or diagnose, and offer a free Screening Visit instead.]`;
+      }
+      if (collectedState.offeredShifts && collectedState.offeredShifts.length > 0) {
+        augmentedMessage += `\n\n[SESSION OFFERED SHIFTS CONTEXT (bind exact selectedOptionIndex + shiftId + studentId + scheduledDateIso): ${JSON.stringify(
+          collectedState.offeredShifts.map((o) => ({
+            optionIndex: o.optionIndex,
+            shiftId: o.shiftId,
+            studentId: o.studentId,
+            studentName: o.studentName,
+            dayLabelAr: o.dayLabelAr,
+            time: `${o.startTime}-${o.endTime}`,
+            scheduledDateIso: o.scheduledDateIso,
+          }))
+        )}]`;
+      }
+
       currentUserParts.push({ text: augmentedMessage });
 
       if (input.imageBase64) {
@@ -611,7 +874,7 @@ export async function runDentaMatchAgent(
         if (imgPart) {
           currentUserParts.push(imgPart);
           currentUserParts.push({
-            text: "[أرفق المريض صورة سريرية للسن أو الفم — صف الملاحظة بشكل أولي غير تشخيصي فقط وادرس استدعاء escalate_to_hitl_reviewer عند الغموض.]",
+            text: "[أرفق المريض صورة سريرية للسن أو الفم — صف الملاحظة بشكل أولي غير تشخيصي فقط وقيّم استدعاء escalate_to_hitl_reviewer.]",
           });
         }
       }
@@ -620,7 +883,7 @@ export async function runDentaMatchAgent(
         if (xrayPart) {
           currentUserParts.push(xrayPart);
           currentUserParts.push({
-            text: "[أرفق المريض صورة أشعة للسن — استعن بها فقط لتوجيه الفرز الأولي دون تشخيص قاطع وفكّر بإحالتها للمُقيّم المختص.]",
+            text: "[أرفق المريض صورة أشعة للسن — استعن بها لتوجيه الفرز الأولي فقط دون تشخيص قاطع وفكّر بإحالتها للمُقيّم المختص HITL.]",
           });
         }
       }
@@ -631,10 +894,10 @@ export async function runDentaMatchAgent(
         sessionId: session.id,
         triageCaseId: currentTriageCaseId,
         stepType: AgentStepType.REASONING,
-        toolName: hasMedia ? "smartRouter:gemini-2.5-pro" : "smartRouter:gemini-2.5-flash",
+        toolName: hasMedia ? `smartRouter:${MODEL_PRO}` : `smartRouter:${MODEL_FLASH}`,
         summaryAr: hasMedia
-          ? "بدء تحليل المحادثة متعددة الوسائط عبر موجّه النماذج الذكي (Gemini 2.5 Pro مع احتياطي Flash)."
-          : `تحليل رسالة المريض بالعربية العراقية وتحديد الأدوات الحتمية المطلوبة: "${input.message.slice(0, 80)}"`,
+          ? `تحليل المحادثة متعددة الوسائط (صورة/أشعة مرفقة) عبر موجّه النماذج الذكي (${MODEL_PRO} مع احتياطي ${MODEL_FLASH}).`
+          : `تحليل رسالة المريض بالعربية العراقية عبر ${MODEL_FLASH}: "${stripPhoneNumbers(input.message).slice(0, 80)}"`,
         payload: {
           hasMedia,
           historyTurns: history.length,
@@ -643,16 +906,12 @@ export async function runDentaMatchAgent(
       });
 
       let finalResponseText = "";
-      const isComplex =
-        hasMedia || /(تقرح|لسان|مفصل|فك|طقم|عصب|جذر)/i.test(input.message);
-
-      for (let iteration = 0; iteration < 4; iteration++) {
+      for (let iteration = 0; iteration < 5; iteration++) {
         const routerResult = await generateWithSmartRouter({
           contents,
           systemInstruction: DENTAMATCH_SYSTEM_PROMPT,
           functionDeclarations: AGENT_FUNCTION_DECLARATIONS,
           hasMedia,
-          isComplex,
         });
 
         modelUsed = routerResult.modelUsed;
@@ -674,6 +933,7 @@ export async function runDentaMatchAgent(
               xrayBase64: input.xrayBase64,
               currentTriageCaseId,
               currentPatientId,
+              offeredShifts: collectedState.offeredShifts,
             });
 
             if (outcome.updatedTriageCaseId) {
@@ -681,6 +941,9 @@ export async function runDentaMatchAgent(
             }
             if (outcome.updatedPatientId) {
               currentPatientId = outcome.updatedPatientId;
+            }
+            if (outcome.updatedOfferedShifts) {
+              collectedState.offeredShifts = outcome.updatedOfferedShifts;
             }
 
             functionResponseParts.push({
@@ -701,61 +964,70 @@ export async function runDentaMatchAgent(
 
       parsedResponse = parseModelJsonResponse(finalResponseText);
     } catch (geminiError) {
-      console.warn(
-        "[DentaMatch Orchestrator] Gemini unavailable, engaging deterministic clinical coordinator fallback:",
-        geminiError instanceof Error ? geminiError.message : String(geminiError)
-      );
-      modelUsed = "deterministic-fallback-coordinator";
+      const errMessage =
+        geminiError instanceof Error ? geminiError.message : String(geminiError);
+      const errStatus =
+        typeof (geminiError as { status?: unknown })?.status === "number"
+          ? (geminiError as { status: number }).status
+          : null;
+
+      console.error("[DentaMatch LLM_ERROR] Gemini call failed:", errStatus, errMessage);
+
+      // NEVER swallow LLM errors silently — ALWAYS log AgentStepType.LLM_ERROR!
       await logAgentStep({
         sessionId: session.id,
         triageCaseId: currentTriageCaseId,
-        stepType: AgentStepType.REASONING,
-        toolName: "deterministic-fallback-coordinator",
-        summaryAr: "تفعيل المنسّق السريري الحتمي الاحتياطي لضمان استمرارية الفرز والمطابقة دون انقطاع.",
+        stepType: AgentStepType.LLM_ERROR,
+        toolName: hasMedia ? `smartRouter:${MODEL_PRO}` : `smartRouter:${MODEL_FLASH}`,
+        summaryAr: `خطأ من واجهة Gemini API (${errStatus ?? "ERR"}): ${errMessage.slice(0, 180)} — تفعيل المنسّق الاحتياطي لحماية التجربة.`,
         payload: {
-          reason:
-            geminiError instanceof Error ? geminiError.message : String(geminiError),
+          status: errStatus,
+          error: errMessage,
+          fallbackActivated: true,
         },
+        latencyMs: Date.now() - turnStartedAt,
       });
+
+      modelUsed = "deterministic-fallback-coordinator";
+      usedFallbackCoordinator = true;
 
       const fallback = await runDeterministicFallbackCoordinator({
         sessionId: session.id,
         message: input.message,
-        history,
+        state: collectedState,
         imageBase64: input.imageBase64,
         xrayBase64: input.xrayBase64,
         currentTriageCaseId,
         currentPatientId,
       });
       parsedResponse = fallback.response;
+      collectedState = fallback.nextState;
       if (fallback.updatedTriageCaseId) currentTriageCaseId = fallback.updatedTriageCaseId;
       if (fallback.updatedPatientId) currentPatientId = fallback.updatedPatientId;
     }
   } else {
-    // Graceful Deterministic Mode when GEMINI_API_KEY is not yet configured in environment
-    modelUsed = "deterministic-clinical-coordinator";
+    modelUsed = "deterministic-fallback-coordinator";
+    usedFallbackCoordinator = true;
     await logAgentStep({
       sessionId: session.id,
       triageCaseId: currentTriageCaseId,
-      stepType: AgentStepType.REASONING,
-      toolName: "deterministic-clinical-coordinator",
-      summaryAr: `تحليل رسالة المريض عبر المنسّق السريري الحتمي (جاهز للتبديل التلقائي إلى Gemini 2.5 فور إضافة GEMINI_API_KEY): "${input.message.slice(0, 80)}"`,
-      payload: {
-        hasMedia,
-        geminiKeyConfigured: false,
-      },
+      stepType: AgentStepType.LLM_ERROR,
+      toolName: "gemini-config-check",
+      summaryAr: "مفتاح GEMINI_API_KEY غير مُعدّ في البيئة — تشغيل المنسّق الحتمي الاحتياطي.",
+      payload: { geminiKeyConfigured: false },
     });
 
     const fallback = await runDeterministicFallbackCoordinator({
       sessionId: session.id,
       message: input.message,
-      history,
+      state: collectedState,
       imageBase64: input.imageBase64,
       xrayBase64: input.xrayBase64,
       currentTriageCaseId,
       currentPatientId,
     });
     parsedResponse = fallback.response;
+    collectedState = fallback.nextState;
     if (fallback.updatedTriageCaseId) currentTriageCaseId = fallback.updatedTriageCaseId;
     if (fallback.updatedPatientId) currentPatientId = fallback.updatedPatientId;
   }
@@ -770,17 +1042,17 @@ export async function runDentaMatchAgent(
     },
   ];
 
+  collectedState.triageStage = parsedResponse.triageStage;
+  collectedState.modelUsed = modelUsed;
+  collectedState.lastUpdated = new Date().toISOString();
+
   await prisma.chatSession.update({
     where: { id: session.id },
     data: {
       patientId: currentPatientId,
       triageCaseId: currentTriageCaseId,
       messagesJson: JSON.stringify(updatedHistory),
-      collectedStateJson: JSON.stringify({
-        triageStage: parsedResponse.triageStage,
-        modelUsed,
-        lastUpdated: new Date().toISOString(),
-      }),
+      collectedStateJson: JSON.stringify(collectedState),
       status:
         parsedResponse.triageStage === "BOOKED"
           ? "BOOKED"
@@ -796,13 +1068,14 @@ export async function runDentaMatchAgent(
       createdAt: { gte: new Date(turnStartedAt - 1000) },
     },
     orderBy: { createdAt: "asc" },
-    take: 15,
+    take: 20,
   });
 
   return {
     sessionId: session.id,
     response: parsedResponse,
     modelUsed,
+    usedFallbackCoordinator,
     agentTrace: turnLogs.map((l) => ({
       id: l.id,
       stepType: l.stepType,

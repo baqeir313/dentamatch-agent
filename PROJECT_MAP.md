@@ -1,7 +1,7 @@
 # PROJECT_MAP.md — DentaMatch Living Architecture Map
 
-> **Project:** DentaMatch — Autonomous Clinical Case-Matching & Workflow AI Agent for Iraqi Dental Teaching Clinics (AIA IRAQI 2027)  
-> **Stack:** Next.js 16.5 App Router (TypeScript strict) • Tailwind CSS 4.3 (RTL) • Prisma 7.10.1 (Neon PostgreSQL + `@prisma/adapter-pg`) • `@google/genai` 3.7.0 • `lucide-react` • `zod`
+> **Project:** DentaMatch — Autonomous Clinical Case-Matching & No-Show Absorption AI Agent for Iraqi Dental Teaching Clinics (AIA IRAQI 2027)  
+> **Stack:** Next.js 16.5 App Router (TypeScript strict) • Tailwind CSS 4.3 (RTL) • Prisma 7.10.1 (Neon PostgreSQL + `@prisma/adapter-pg` w/ `keepAlive`) • `@google/genai` 3.7.0 • `lucide-react` • `zod`
 
 ---
 
@@ -9,112 +9,77 @@
 
 ```text
 dentamatch-agent/
-├── AGENT_RULES.md                        # Governance, 11 clinical rules + Ortho exclusion, safety & UI rules
+├── AGENT_RULES.md                        # Governance, field-reality clinical ops, safety & privacy rules
 ├── PROJECT_MAP.md                        # Living architecture map & implementation status (this file)
-├── PROGRESS.md                           # Wave 0–5 milestone tracker
-├── .env.example                          # PostgreSQL DATABASE_URL + GEMINI_API_KEY template
+├── PROGRESS.md                           # Phase 0 + Waves 1–5 + Field-Reality Upgrade (Stages 0–5) tracker
+├── README.md                             # Bilingual project overview & Vercel deployment guide
 ├── prisma7.config.ts                     # Prisma 7 CLI datasource & migrations config
 ├── prisma/
-│   ├── schema.prisma                     # Neon PostgreSQL schema (9 Enums, 10 Models)
-│   └── seed.ts                           # Idempotent Baghdad dental clinics demo seeder
+│   ├── schema.prisma                     # Neon PostgreSQL schema (11 Enums, 10 Models)
+│   └── seed.ts                           # Fast batch createMany Iraqi dental clinics demo seeder
 ├── scripts/
-│   └── verify-engine.ts                  # Automated 7-rule deterministic clinical engine test suite
+│   ├── verify-engine.ts                  # 12-rule deterministic clinical engine test suite
+│   ├── verify-wave3.ts                   # Core API route smoke test suite
+│   └── verify-live-agent.ts              # 6-assertion live agent, Option #2, image & session isolation suite
 └── src/
     ├── lib/
-    │   ├── db.ts                         # Prisma 7 singleton (@prisma/adapter-pg + pg.Pool)
+    │   ├── db.ts                         # Prisma 7 singleton (@prisma/adapter-pg + pg.Pool w/ keepAlive)
+    │   ├── clinicalLabels.ts             # Client-safe Arabic labels, policies & constants
     │   ├── engine/                       # PURE DETERMINISTIC TYPESCRIPT ENGINE (ZERO LLM CALLS)
-    │   │   ├── clinicalRules.ts          # 11 Iraqi dental clinics + Ortho exclusion + routing rules
-    │   │   ├── safety.ts                 # Deterministic emergency red-flag & medication/diagnosis guards
+    │   │   ├── clinicalRules.ts          # 11 clinics + Ortho exclusion + Prostho 5/6 + Pedo IDs + 48h window
+    │   │   ├── safety.ts                 # Deterministic emergency red-flag & NO RX medication guardrails
     │   │   ├── logger.ts                 # Structured AgentLog persistence helper
-    │   │   ├── matching.ts               # Baghdad proximity matrix + fixed-shift scoring engine
-    │   │   ├── booking.ts                # Atomic screening booking & reliability-ranked waitlist
-    │   │   ├── backfill.ts               # Atomic cancellation penalty & automatic waitlist promotion
-    │   │   └── override.ts               # Two-stage Screening -> Indicated / Non-Indicated / Reroute
-    │   └── agent/                        # DIRECT GEMINI FUNCTION-CALLING LAYER (@google/genai)
-    │       ├── gemini.ts                 # Smart Model Router (2.5-flash + 2.5-pro w/ fallback)
-    │       ├── prompts.ts                # Iraqi Arabic intake prompt + strict JSON + Quick-Chips spec
-    │       ├── tools.ts                  # 5 Zod-validated Gemini tool declarations & dispatchers
-    │       └── orchestrator.ts           # Deterministic safety pre-gate + multi-turn tool loop
+    │   │   ├── matching.ts               # Baghdad proximity + 08:30 fixed shifts + same-day handoff matcher
+    │   │   ├── booking.ts                # Atomic slot locking + Multi-Clinic detection + two-tier waitlist
+    │   │   ├── backfill.ts               # Two-Tier Auto-Backfill (PRE_SHIFT_EXTERNAL & INTRA_SHIFT_15MIN_CAMPUS)
+    │   │   ├── lifecycle.ts              # Separated IN_TREATMENT / NEXT_SESSION / LAB_REDO / COMPLETE_TREATMENT
+    │   │   ├── override.ts               # Indicated -> IN_TREATMENT, Non-Indicated, Same-Day Y5->Y4 Reroute
+    │   │   ├── walkin.ts                 # Instant Companion Plus-One & Radiology Walk-in colleague matcher
+    │   │   └── shiftPool.ts              # Shift Pooling & Smart Overbooking no-show absorption calculator
+    │   └── agent/                        # DIRECT GEMINI FUNCTION-CALLING LAYER (@google/genai 3.7.0)
+    │       ├── gemini.ts                 # Smart Router on generativelanguage.googleapis.com (v1beta): gemini-flash-latest / gemini-pro-latest -> gemini-3.7-flash -> gemini-3.6-flash
+    │       ├── prompts.ts                # Iraqi Arabic triage prompt + pre-booking completeness + Ticket schema
+    │       ├── tools.ts                  # 5 Zod tools + validateRealFullName + stripPhoneNumbers + Option #2 binding
+    │       └── orchestrator.ts           # Safety pre-gate + resetSession isolation + LLM_ERROR telemetry
     ├── components/
     │   ├── Navbar.tsx                    # Persistent Swiss Editorial RTL top navigation
-    │   ├── BookingTicketCard.tsx         # Sharp clinical appointment / waitlist confirmation card
-    │   ├── HybridPatientChat.tsx         # Text + ar-IQ Voice + compressed Photo/X-Ray + Quick-Chips
-    │   └── LiveAgentTrace.tsx            # Dark-ink real-time Agent Brain telemetry stream
+    │   ├── BookingTicketCard.tsx         # 100% Free badge + Gate Protocol + Pedo IDs + Gate Arrival & Patient Cancel
+    │   ├── HybridPatientChat.tsx         # Text + ar-IQ Voice + working Photo/X-Ray upload + Hard Reset button
+    │   └── LiveAgentTrace.tsx            # Dark-ink Agent Brain stream (all 11 AgentStepType badges)
     └── app/
-        ├── layout.tsx                    # Root RTL Arabic layout (IBM Plex Sans Arabic & Cairo)
-        ├── globals.css                   # Tailwind CSS v4 Swiss Editorial clinical tokens
-        ├── error.tsx                     # Arabic RTL runtime error boundary
-        ├── not-found.tsx                 # Arabic RTL 404 page
-        ├── page.tsx                      # Zero-login Patient Triage Portal
-        ├── student/page.tsx              # Dental Student Dashboard (Quotas, Shifts, Overrides, Cancel)
-        ├── admin/page.tsx                # Dean Analytics + HITL Dental Reviewer + ID Verification
-        ├── demo/page.tsx                 # Live 3-Column Split-Screen Mission Control
-        └── api/
-            ├── chat/route.ts             # POST — Hybrid patient triage agent
-            ├── students/route.ts         # GET/POST — Student roster & registration
-            ├── students/[id]/verify/route.ts      # PATCH — Verify/reject student university ID
-            ├── appointments/route.ts              # GET — Scheduled appointments + ranked waitlist
-            ├── appointments/[id]/cancel/route.ts  # POST — Cancel + atomic auto-backfill
-            ├── appointments/[id]/override/route.ts # POST — Indicated / Non-Indicated / Reroute
-            ├── hitl/route.ts             # GET/POST — HITL Dental Graduate Reviewer queue
-            ├── admin/stats/route.ts      # GET — Live KPIs & category distribution
-            ├── agent-logs/route.ts       # GET — Latest 50 AgentLog telemetry records
+        ├── layout.tsx, globals.css, error.tsx, not-found.tsx
+        ├── page.tsx                      # Zero-login Patient Portal
+        ├── student/page.tsx              # Demo-Mode Student Dashboard (Screening vs Active Treatment + Walk-in + Privacy)
+        ├── admin/page.tsx                # Dean Analytics + Shift Pooling + HITL Reviewer + ID Card Thumbnails
+        ├── demo/page.tsx                 # Live 3-Column Mission Control (6 Judge Traps + Pre-Shift & Minute-15 Backfill)
+        └── api/                          # 16 force-dynamic Next.js 16 Route Handlers
+            ├── chat/route.ts
+            ├── students/route.ts
+            ├── students/[id]/verify/route.ts
+            ├── students/[id]/privacy/route.ts
+            ├── appointments/route.ts
+            ├── appointments/[id]/cancel/route.ts
+            ├── appointments/[id]/override/route.ts
+            ├── appointments/[id]/gate-arrival/route.ts
+            ├── appointments/[id]/session/route.ts
+            ├── walkin/route.ts
+            ├── hitl/route.ts
+            ├── admin/stats/route.ts
+            ├── agent-logs/route.ts
             └── demo/
-                ├── reset/route.ts        # POST — Deterministic Neon DB demo reset
-                └── simulate-cancel/route.ts # POST — One-click cancellation auto-backfill trigger
+                ├── reset/route.ts
+                ├── simulate-cancel/route.ts
+                └── simulate-minute15/route.ts
 ```
-
----
-
-## 2. Database Models (`prisma/schema.prisma` — Neon PostgreSQL)
-
-1. **`Clinic`** — 3 Baghdad teaching clinics with `preventionMaxAge` policy.
-2. **`DentalStudent`** — Year 4 / Year 5 students with university ID verification status (`PENDING`/`VERIFIED`/`REJECTED`).
-3. **`StudentShift`** — Fixed non-negotiable academic clinic shifts per category, weekday, and capacity.
-4. **`StudentRequirement`** — Per-category graduation quota progress (`completedCount / requiredCount`).
-5. **`Patient`** — Iraqi patient demographics, chronic conditions, and `reliabilityScore` (`10..100`).
-6. **`TriageCase`** — Raw complaint, suspected category, `toothRegion`, photo/X-ray base64, `aiVisionSummary`, `eligibility`, `needsHitlReview`, and multi-session commitment.
-7. **`Appointment`** — Two-stage `SCREENING` / `TREATMENT_SESSION` slot tied to fixed shift.
-8. **`WaitlistEntry`** — Ranked standby queue (`priorityScore`) with promoted appointment linkage.
-9. **`AgentLog`** — Immutable audit trail of all 7 `AgentStepType` events + `latencyMs`.
-10. **`ChatSession`** — Persistent multi-turn conversation & collected triage state.
 
 ---
 
 ## [CURRENTLY IMPLEMENTED]
 
-### Phase 0 — Foundation & Blueprint
-- [x] Next.js 16.5 App Router + TypeScript (`strict: true`) + Tailwind CSS 4.3 + ESLint scaffold
-- [x] Core dependencies installed (`prisma`, `@prisma/client`, `@google/genai`, `lucide-react`, `zod`, `dotenv`)
-- [x] Living Blueprint anchor files (`AGENT_RULES.md`, `PROJECT_MAP.md`, `PROGRESS.md`)
-
-### Wave 1 — Neon PostgreSQL, Clinical Schema & Iraqi Seed Data
-- [x] PostgreSQL driver & adapter installed (`pg`, `@types/pg`, `@prisma/adapter-pg`, `tsx`)
-- [x] `prisma/schema.prisma` (9 Enums, 10 Models) pushed to Neon PostgreSQL
-- [x] `src/lib/db.ts` (Prisma 7.10.1 singleton with `@prisma/adapter-pg`)
-- [x] `prisma/seed.ts` (3 Baghdad clinics, 12 students, 6 patients, 3 appointments, 3 waitlist entries, 2 HITL cases, 4 logs)
-- [x] `package.json` scripts (`db:push`, `db:seed`, `postinstall`, `build`) & `.env.example`
-
-### Wave 2 — Deterministic Clinical Engine (`src/lib/engine/*`)
-- [x] `src/lib/engine/clinicalRules.ts`
-- [x] `src/lib/engine/safety.ts`
-- [x] `src/lib/engine/logger.ts`
-- [x] `src/lib/engine/matching.ts`
-- [x] `src/lib/engine/booking.ts`
-- [x] `src/lib/engine/backfill.ts`
-- [x] `src/lib/engine/override.ts`
-- [x] `scripts/verify-engine.ts` (all 7 assertions passed)
-
-### Wave 3 — Hybrid Gemini Agent & Next.js 16 API Routes
-- [x] `src/lib/agent/gemini.ts`, `prompts.ts`, `tools.ts`, `orchestrator.ts`
-- [x] All 11 API route handlers under `src/app/api/` (all `force-dynamic`, `await context.params`, Zod validated)
-- [x] `scripts/verify-wave3.ts` (all 4 API & agent smoke tests passed)
-
-### Wave 4 — Swiss Editorial RTL UI (Patient, Student, Admin/HITL)
-- [x] `src/app/layout.tsx`, `src/app/globals.css`, `src/lib/clinicalLabels.ts`, `Navbar.tsx`, `BookingTicketCard.tsx`, `HybridPatientChat.tsx`
-- [x] `src/app/page.tsx`, `src/app/student/page.tsx`, `src/app/admin/page.tsx` (browser-verified RTL, zero errors)
-
-### Wave 5 — Live Split-Screen Mission Control (`/demo`) & Production Hardening
-- [x] `src/components/LiveAgentTrace.tsx`, `src/app/demo/page.tsx` (6 Judge Traps + 1-click Auto-Backfill + Demo Reset)
-- [x] `src/app/error.tsx`, `src/app/not-found.tsx`, `README.md`
-- [x] Final verification (`npx tsc --noEmit`, `npm run build`, live `/demo` E2E browser checks — Production MVP Complete)
+- [x] **Phase 0 & Waves 1–5:** Core Next.js 16.5 + Prisma 7.10.1 Neon PostgreSQL + Swiss Editorial RTL MVP
+- [x] **Stage 0 (Forensics):** Diagnosed all 7 QA root causes (`400 API_KEY_INVALID` on 50-char `.env` key, photo-only disabled send button, hardcoded `candidates[0]`, session/complaint concatenation, corrupted name regex, premature `Indicated` quota increment, uncompressed ID upload / hidden thumbnail)
+- [x] **Stage 1 (Schema & Fast Batch Seed):** Upgraded Neon PostgreSQL to 11 Enums / 10 Models, 08:30 fixed shifts, Same-Day `Y5 → Y4` 10:30 shifts, Two-Tier `EXTERNAL` + `ON_CAMPUS_STANDBY` waitlist, fast `createMany` seed, PG pool `keepAlive`
+- [x] **Stage 2 (Deterministic Engine):** 12/12 assertions passed (`verify-engine.ts`) — Prostho 5/6 buffers, Pedo ID gate, separated `IN_TREATMENT`/`LAB_REDO`/`COMPLETE_TREATMENT`, Minute-15 Campus Backfill, Same-Day `Y5 → Y4` Handoff, Instant Walk-in, Multi-Clinic detection, Shift Pooling
+- [x] **Stage 3 (Agent, Vision, Privacy & 16 APIs):** Fixed photo-only/multimodal chat, Option #2 exact shift binding, real full-name validator, phone stripping from `clinicalSummaryAr`, `resetSession` isolation, `LLM_ERROR` telemetry, plus 5 new API routes
+- [x] **Stage 4 (Functional UI Wiring):** Updated `BookingTicketCard` (Gate Arrival + Patient Cancel + Free/Gate/Pedo banners), `HybridPatientChat` (working Photo/X-Ray + Hard Reset), `/student` (`Demo Mode` badge, privacy toggle, Walk-in modal, Screening vs Active Treatment tabs, `Lab Redo`, `AI-First → Human` Call/WhatsApp), `/admin` (`HITL`, Shift Pooling table, ID card thumbnails), `/demo` (Pre-Shift + Minute-15 Campus Backfill buttons)
+- [x] **Stage 5 (Verification Gate):** `tsc --noEmit` (0 errors), `npm run build` (0 errors), `verify-engine.ts` (12/12 PASS), `verify-live-agent.ts` (**6/6 PASS on 100% live Gemini `gemini-flash-latest` / `gemini-3.7-flash` — ZERO fallback**), live browser E2E across all 4 routes (0 console/page/hydration/HTTP errors)

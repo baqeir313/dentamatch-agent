@@ -57,6 +57,7 @@ enum AppointmentType {
 enum AppointmentStatus {
   SCHEDULED
   CONFIRMED
+  IN_TREATMENT
   COMPLETED
   CANCELLED_BY_PATIENT
   CANCELLED_BY_STUDENT
@@ -71,39 +72,59 @@ enum WaitlistStatus {
   CANCELLED
 }
 
+enum WaitlistTier {
+  EXTERNAL
+  ON_CAMPUS_STANDBY
+}
+
+enum BackfillTier {
+  PRE_SHIFT_EXTERNAL
+  INTRA_SHIFT_15MIN_CAMPUS
+  WALKIN_INSTANT
+}
+
 enum AgentStepType {
   REASONING
   SAFETY_GATE
   TOOL_CALL
   TOOL_RESULT
   AUTO_BACKFILL
+  MINUTE_15_ALARM
   CLINICAL_OVERRIDE
   HITL_REVIEW
+  GATE_ARRIVAL
+  WALKIN_REFERRAL
+  LLM_ERROR
 }
 
 model Clinic {
-  id               String          @id @default(cuid())
-  nameAr           String
-  nameEn           String
-  universityAr     String
-  districtAr       String
-  addressAr        String
-  preventionMaxAge Int             @default(25)
-  createdAt        DateTime        @default(now())
-  students         DentalStudent[]
+  id                String          @id @default(cuid())
+  nameAr            String
+  nameEn            String
+  universityAr      String
+  governorateAr     String          @default("بغداد")
+  districtAr        String
+  addressAr         String
+  preventionMaxAge  Int             @default(25)
+  isFreeForPatients Boolean         @default(true)
+  feePolicyAr       String          @default("العلاج مجاني 100% في كليات بغداد دون أي رسوم خفية (الوصولات والأشعة والمختبر على الكلية/الطالب)")
+  gateProtocolAr    String          @default("انتظر عند بوابة التفتيش ولا تدخل وحدك حتى ينزل الطالب لتسجيل اسمك الكامل بدفتر الأمنية. يُغلق استقبال الحالات بعد 30 دقيقة من بدء الشفت، يُرجى الحضور قبل الموعد بـ 10 دقائق.")
+  createdAt         DateTime        @default(now())
+  students          DentalStudent[]
 }
 
 model DentalStudent {
-  id                 String               @id @default(cuid())
-  fullName           String
-  phone              String
-  universityIdNo     String               @unique
-  idCardImageUrl     String?              @db.Text
-  year               AcademicYear
-  groupName          String
-  verificationStatus VerificationStatus   @default(PENDING)
-  clinicId           String
-  createdAt          DateTime             @default(now())
+  id                           String               @id @default(cuid())
+  fullName                     String
+  phone                        String
+  universityIdNo               String               @unique
+  idCardImageUrl               String?              @db.Text
+  year                         AcademicYear
+  groupName                    String
+  verificationStatus           VerificationStatus   @default(PENDING)
+  showPhoneToConfirmedPatients Boolean              @default(false)
+  clinicId                     String
+  createdAt                    DateTime             @default(now())
 
   clinic       Clinic               @relation(fields: [clinicId], references: [id], onDelete: Cascade)
   shifts       StudentShift[]
@@ -155,6 +176,8 @@ model Patient {
   completedVisits   Int      @default(0)
   cancelledCount    Int      @default(0)
   noShowCount       Int      @default(0)
+  isMultiClinic     Boolean  @default(false)
+  additionalNeedsAr String?
   createdAt         DateTime @default(now())
 
   triageCases     TriageCase[]
@@ -163,23 +186,26 @@ model Patient {
 }
 
 model TriageCase {
-  id                    String              @id @default(cuid())
-  patientId             String
-  rawComplaint          String              @db.Text
-  suspectedCategory     ClinicalCategory
-  toothRegion           ToothRegion         @default(UNKNOWN)
-  isChild               Boolean             @default(false)
-  isEmergencyRedFlag    Boolean             @default(false)
-  imageBase64           String?             @db.Text
-  xrayBase64            String?             @db.Text
-  aiVisionSummary       String?             @db.Text
-  eligibility           ClinicalEligibility @default(PENDING_SCREENING)
-  needsHitlReview       Boolean             @default(false)
-  reviewerNotes         String?             @db.Text
-  estimatedSessions     Int                 @default(1)
-  multiSessionCommitted Boolean             @default(false)
-  createdAt             DateTime            @default(now())
-  updatedAt             DateTime            @updatedAt
+  id                       String              @id @default(cuid())
+  patientId                String
+  rawComplaint             String              @db.Text
+  clinicalSummaryAr        String?             @db.Text
+  suspectedCategory        ClinicalCategory
+  toothRegion              ToothRegion         @default(UNKNOWN)
+  isChild                  Boolean             @default(false)
+  pedoGuardianConfirmed    Boolean             @default(false)
+  hasMultipleAffectedTeeth Boolean             @default(false)
+  isEmergencyRedFlag       Boolean             @default(false)
+  imageBase64              String?             @db.Text
+  xrayBase64               String?             @db.Text
+  aiVisionSummary          String?             @db.Text
+  eligibility              ClinicalEligibility @default(PENDING_SCREENING)
+  needsHitlReview          Boolean             @default(false)
+  reviewerNotes            String?             @db.Text
+  estimatedSessions        Int                 @default(1)
+  multiSessionCommitted    Boolean             @default(false)
+  createdAt                DateTime            @default(now())
+  updatedAt                DateTime            @updatedAt
 
   patient         Patient         @relation(fields: [patientId], references: [id], onDelete: Cascade)
   appointments    Appointment[]
@@ -192,20 +218,26 @@ model TriageCase {
 }
 
 model Appointment {
-  id                   String            @id @default(cuid())
-  triageCaseId         String
-  patientId            String
-  studentId            String
-  shiftId              String
-  appointmentType      AppointmentType   @default(SCREENING)
-  sessionNumber        Int               @default(1)
-  totalPlannedSessions Int               @default(1)
-  scheduledDate        DateTime
-  status               AppointmentStatus @default(SCHEDULED)
-  cancellationReason   String?
-  notifiedAt           DateTime?
-  createdAt            DateTime          @default(now())
-  updatedAt            DateTime          @updatedAt
+  id                      String            @id @default(cuid())
+  triageCaseId            String
+  patientId               String
+  studentId               String
+  shiftId                 String
+  appointmentType         AppointmentType   @default(SCREENING)
+  sessionNumber           Int               @default(1)
+  totalPlannedSessions    Int               @default(1)
+  scheduledDate           DateTime
+  status                  AppointmentStatus @default(SCHEDULED)
+  cancellationReason      String?
+  notifiedAt              DateTime?
+  gateArrivedAt           DateTime?
+  patientConfirmedAt      DateTime?
+  humanEscalationRequired Boolean           @default(false)
+  labRedoCount            Int               @default(0)
+  lastLabRedoReason       String?
+  backfillTierUsed        BackfillTier?
+  createdAt               DateTime          @default(now())
+  updatedAt               DateTime          @updatedAt
 
   triageCase TriageCase    @relation(fields: [triageCaseId], references: [id], onDelete: Cascade)
   patient    Patient       @relation(fields: [patientId], references: [id], onDelete: Cascade)
@@ -223,6 +255,8 @@ model WaitlistEntry {
   targetCategory        ClinicalCategory
   preferredDistrictAr   String
   priorityScore         Float
+  tier                  WaitlistTier     @default(EXTERNAL)
+  campusRoleLabelAr     String?
   status                WaitlistStatus   @default(WAITING)
   promotedAppointmentId String?
   createdAt             DateTime         @default(now())
@@ -231,7 +265,7 @@ model WaitlistEntry {
   triageCase TriageCase @relation(fields: [triageCaseId], references: [id], onDelete: Cascade)
   patient    Patient    @relation(fields: [patientId], references: [id], onDelete: Cascade)
 
-  @@index([targetCategory, status, priorityScore])
+  @@index([targetCategory, status, tier, priorityScore])
 }
 
 model AgentLog {

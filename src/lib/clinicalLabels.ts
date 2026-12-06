@@ -30,7 +30,8 @@ export const ACTIVE_CATEGORY_OPTIONS: Array<{ value: string; label: string; year
 export const APPOINTMENT_STATUS_AR: Record<string, string> = {
   SCHEDULED: "مجدول (فحص مبدئي)",
   CONFIRMED: "مؤكّد",
-  COMPLETED: "مكتمل (Indicated)",
+  IN_TREATMENT: "قيد العلاج (متعدد الجلسات)",
+  COMPLETED: "مكتمل (+1 تخرج)",
   CANCELLED_BY_PATIENT: "ملغى من المريض",
   CANCELLED_BY_STUDENT: "محرّر من العيادة",
   NO_SHOW: "تغيّب (No-Show)",
@@ -44,6 +45,11 @@ export const ELIGIBILITY_AR: Record<string, string> = {
   EMERGENCY_REFERRED: "محوّلة للطوارئ",
 };
 
+export const WAITLIST_TIER_AR: Record<string, string> = {
+  EXTERNAL: "قائمة خارجية (قبل الشفت)",
+  ON_CAMPUS_STANDBY: "احتياط داخل الحرم (5–10 د)",
+};
+
 export const DAYS_AR: Array<{ dayOfWeek: number; label: string }> = [
   { dayOfWeek: 0, label: "الأحد" },
   { dayOfWeek: 1, label: "الإثنين" },
@@ -54,3 +60,9 @@ export const DAYS_AR: Array<{ dayOfWeek: number; label: string }> = [
 
 export const CLIENT_DISCLAIMER_AR =
   "تنبيه: نظام DentaMatch هو أداة فرز وتنسيق إداري أولي فقط، ولا يقدم أي تشخيص طبي أو وصفة دوائية. التقييم النهائي وصلاحية الحالة (Indicated) يقررها الطبيب المشرف داخل العيادة التعليمية.";
+
+export const BAGHDAD_FREE_POLICY_AR =
+  "العلاج مجاني 100% في كليات بغداد دون أي رسوم خفية (الوصولات والأشعة والمختبر على الكلية/الطالب).";
+
+export const DEFAULT_GATE_PROTOCOL_AR =
+  "انتظر عند بوابة التفتيش ولا تدخل وحدك حتى ينزل الطالب لتسجيل اسمك الكامل بدفتر الأمنية. يُغلق استقبال الحالات بعد 30 دقيقة من بدء الشفت، يُرجى الحضور قبل الموعد بـ 10 دقائق.";

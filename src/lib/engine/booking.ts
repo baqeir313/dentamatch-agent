@@ -5,10 +5,31 @@ import {
   AppointmentType,
   ClinicalCategory,
   WaitlistStatus,
+  WaitlistTier,
 } from "@/generated/prisma/client";
 import { CLINICAL_CATEGORY_RULES } from "@/lib/engine/clinicalRules";
 import { isSameUtcDate } from "@/lib/engine/matching";
 import { logAgentStep } from "@/lib/engine/logger";
+
+export async function refreshPatientMultiClinicFlag(patientId: string): Promise<boolean> {
+  const cases = await prisma.triageCase.findMany({
+    where: { patientId },
+    select: { suspectedCategory: true, hasMultipleAffectedTeeth: true },
+  });
+
+  const distinctCategories = new Set(cases.map((c) => c.suspectedCategory));
+  const hasMultipleTeeth = cases.some((c) => c.hasMultipleAffectedTeeth);
+  const isMultiClinic = distinctCategories.size > 1 || hasMultipleTeeth;
+
+  if (isMultiClinic) {
+    await prisma.patient.update({
+      where: { id: patientId },
+      data: { isMultiClinic: true },
+    });
+  }
+
+  return isMultiClinic;
+}
 
 export interface BookScreeningInput {
   triageCaseId: string;
@@ -31,7 +52,11 @@ export async function bookScreeningAppointment(input: BookScreeningInput) {
         appointments: {
           where: {
             status: {
-              in: [AppointmentStatus.SCHEDULED, AppointmentStatus.CONFIRMED],
+              in: [
+                AppointmentStatus.SCHEDULED,
+                AppointmentStatus.CONFIRMED,
+                AppointmentStatus.IN_TREATMENT,
+              ],
             },
           },
         },
@@ -72,7 +97,10 @@ export async function bookScreeningAppointment(input: BookScreeningInput) {
     });
 
     return created;
-  });
+  }, { maxWait: 10_000, timeout: 20_000 });
+
+  // Multi-Clinic Patient Detection
+  const isMultiClinic = await refreshPatientMultiClinicFlag(input.patientId);
 
   const latencyMs = Date.now() - startedAt;
   const rule = CLINICAL_CATEGORY_RULES[appointment.shift.category];
@@ -82,15 +110,18 @@ export async function bookScreeningAppointment(input: BookScreeningInput) {
     triageCaseId: input.triageCaseId,
     stepType: AgentStepType.TOOL_RESULT,
     toolName: "bookScreeningAppointment",
-    summaryAr: `تم تأكيد حجز موعد الفحص المبدئي (Screening) للمريض ${appointment.patient.fullName} مع الطالب ${appointment.student.fullName} في ${appointment.student.clinic.nameAr} (${appointment.shift.dayLabelAr} ${appointment.shift.startTime}–${appointment.shift.endTime}).`,
+    summaryAr: `تم تأكيد حجز موعد الفحص المبدئي (Screening) للمريض ${appointment.patient.fullName} مع الطالب ${appointment.student.fullName} في ${appointment.student.clinic.nameAr} (${appointment.shift.dayLabelAr} ${appointment.shift.startTime}–${appointment.shift.endTime}).${isMultiClinic ? " [مراجع متعدد العيادات Multi-Clinic]" : ""}`,
     payload: {
       appointmentId: appointment.id,
+      shiftId: appointment.shiftId,
+      studentId: appointment.studentId,
       category: appointment.shift.category,
       categoryLabelAr: rule.labelAr,
       clinicNameAr: appointment.student.clinic.nameAr,
       studentName: appointment.student.fullName,
       scheduledDate: appointment.scheduledDate.toISOString(),
       totalPlannedSessions: appointment.totalPlannedSessions,
+      isMultiClinic,
     },
     latencyMs,
   });
@@ -103,6 +134,8 @@ export interface EnqueueWaitlistInput {
   patientId: string;
   targetCategory: ClinicalCategory;
   preferredDistrictAr: string;
+  tier?: WaitlistTier;
+  campusRoleLabelAr?: string | null;
   sessionId?: string | null;
 }
 
@@ -122,6 +155,7 @@ export async function enqueuePatientToWaitlist(input: EnqueueWaitlistInput) {
   const priorityScore = Number(
     (patient.reliabilityScore * 0.5 + categoryPriorityBonus * 20 + 30).toFixed(2)
   );
+  const tier = input.tier ?? WaitlistTier.EXTERNAL;
 
   const entry = await prisma.waitlistEntry.create({
     data: {
@@ -130,6 +164,8 @@ export async function enqueuePatientToWaitlist(input: EnqueueWaitlistInput) {
       targetCategory: input.targetCategory,
       preferredDistrictAr: input.preferredDistrictAr,
       priorityScore,
+      tier,
+      campusRoleLabelAr: input.campusRoleLabelAr ?? null,
       status: WaitlistStatus.WAITING,
     },
     include: {
@@ -137,6 +173,8 @@ export async function enqueuePatientToWaitlist(input: EnqueueWaitlistInput) {
       triageCase: true,
     },
   });
+
+  await refreshPatientMultiClinicFlag(input.patientId);
 
   const higherRankedCount = await prisma.waitlistEntry.count({
     where: {
@@ -160,9 +198,10 @@ export async function enqueuePatientToWaitlist(input: EnqueueWaitlistInput) {
     triageCaseId: input.triageCaseId,
     stepType: AgentStepType.TOOL_RESULT,
     toolName: "enqueuePatientToWaitlist",
-    summaryAr: `تم إدراج المريض ${patient.fullName} في قائمة الانتظار الذكية للعيادة (${rule.shortLabelAr}) بالترتيب #${queuePosition} (درجة الأولوية ${priorityScore} — موثوقية ${patient.reliabilityScore}%).`,
+    summaryAr: `تم إدراج المريض ${patient.fullName} في قائمة الانتظار الذكية (${tier === WaitlistTier.ON_CAMPUS_STANDBY ? "احتياط داخل الحرم" : "خارجي"}) لعيادة ${rule.shortLabelAr} بالترتيب #${queuePosition} (أولوية ${priorityScore}).`,
     payload: {
       waitlistEntryId: entry.id,
+      tier,
       queuePosition,
       priorityScore,
       reliabilityScore: patient.reliabilityScore,

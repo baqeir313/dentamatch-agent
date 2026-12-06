@@ -6,11 +6,11 @@ import {
   Camera,
   Mic,
   MicOff,
+  PlusSquare,
   Send,
   ShieldAlert,
   Sparkles,
   X,
-  RotateCcw,
 } from "lucide-react";
 import { CLIENT_DISCLAIMER_AR } from "@/lib/clinicalLabels";
 import {
@@ -52,17 +52,17 @@ interface HybridPatientChatProps {
 
 const STARTER_CHIPS: QuickChip[] = [
   { label: "ألم سن / حشوة", value: "عندي ألم بسن وأريد أعرف إذا يحتاج حشوة عادية أو حشوة جذر" },
-  { label: "قلع سن", value: "أريد قلع سن متهالك، عمري 30 من باب المعظم" },
+  { label: "قلع سن", value: "أريد قلع سن متهالك" },
   { label: "تنظيف لثة", value: "عندي تكلسات وأريد تنظيف أسنان ولثة" },
   { label: "طقم أسنان", value: "أريد طقم أسنان متحرك لتعويض أسنان مفقودة" },
-  { label: "حالة طفل", value: "عندي طفل عمره 8 سنين ويحتاج فحص أو قلع سن لبني" },
+  { label: "حالة طفل", value: "عندي طفل يحتاج فحص أو قلع سن لبني" },
   { label: "تقرحات أو مشاكل بالفم/الفك", value: "عندي تقرحات بالفم أو ألم بمفصل الفك" },
 ];
 
 const INITIAL_WELCOME_MESSAGE: ChatMessageItem = {
   id: "welcome-msg",
   role: "assistant",
-  text: "أهلاً بك في بوابة DentaMatch للعيادات التعليمية لطب الأسنان في بغداد. اكتب شكواك السنية باللهجة العراقية أو اختر من الخيارات الجاهزة أدناه، وسأساعدك بالفرز الأولي وإيجاد أقرب موعد فحص مبدئي (Screening) على شفت طالب موثّق.",
+  text: "أهلاً بك في بوابة DentaMatch للعيادات التعليمية لطب الأسنان في بغداد (العلاج مجاني 100%). اكتب شكواك باللهجة العراقية أو استخدم الصوت أو أرفق صورة سن/أشعة، وسأساعدك بالفرز الأولي وحجز موعد فحص مبدئي (Screening) على شفت طالب موثّق الساعة 08:30 صباحاً.",
   triageStage: "INTAKE",
   timestamp: new Date().toISOString(),
 };
@@ -76,32 +76,37 @@ const PROGRESS_STEPS = [
 
 function getStepIndex(stage: string): number {
   if (stage === "BOOKED" || stage === "WAITLISTED") return 3;
-  if (stage === "SHIFT_SELECTION" || stage === "CONFIRMATION" || stage === "HITL_ESCALATED") return 2;
+  if (stage === "SHIFT_SELECTION" || stage === "CONFIRMATION" || stage === "HITL_ESCALATED")
+    return 2;
   if (stage === "CLARIFYING" || stage === "NON_INDICATED") return 1;
   return 0;
 }
 
-async function compressImageToBase64(file: File): Promise<string> {
+async function compressImageToBase64(file: File): Promise<{ dataUrl: string; sizeKb: number }> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
-    reader.onerror = () => reject(new Error("تعذّرت قراءة الصورة"));
+    reader.onerror = () => reject(new Error("تعذّرت قراءة ملف الصورة"));
     reader.onload = () => {
       const img = new Image();
-      img.onerror = () => reject(new Error("صيغة الصورة غير مدعومة"));
+      img.onerror = () => reject(new Error("صيغة الصورة غير مدعومة (يرجى استخدام JPG أو PNG)"));
       img.onload = () => {
         const maxWidth = 800;
         const scale = img.width > maxWidth ? maxWidth / img.width : 1;
         const canvas = document.createElement("canvas");
-        canvas.width = Math.round(img.width * scale);
-        canvas.height = Math.round(img.height * scale);
+        canvas.width = Math.max(1, Math.round(img.width * scale));
+        canvas.height = Math.max(1, Math.round(img.height * scale));
         const ctx = canvas.getContext("2d");
         if (!ctx) {
-          reject(new Error("Canvas غير متاح"));
+          reject(new Error("Canvas غير متاح في هذا المتصفح"));
           return;
         }
+        // White background prevents black boxes on transparent PNGs
+        ctx.fillStyle = "#FFFFFF";
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
         ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-        const dataUrl = canvas.toDataURL("image/jpeg", 0.75);
-        resolve(dataUrl);
+        const dataUrl = canvas.toDataURL("image/jpeg", 0.72);
+        const sizeKb = Math.round((dataUrl.length * 3) / 4 / 1024);
+        resolve({ dataUrl, sizeKb });
       };
       img.src = String(reader.result);
     };
@@ -127,15 +132,19 @@ export function HybridPatientChat({
   resetSignal = 0,
 }: HybridPatientChatProps) {
   const [sessionId, setSessionId] = useState<string | null>(null);
+  const [forceResetNextTurn, setForceResetNextTurn] = useState<boolean>(false);
   const [messages, setMessages] = useState<ChatMessageItem[]>([INITIAL_WELCOME_MESSAGE]);
   const [quickChips, setQuickChips] = useState<QuickChip[]>(STARTER_CHIPS);
   const [currentStage, setCurrentStage] = useState<string>("INTAKE");
   const [needsPhotoHint, setNeedsPhotoHint] = useState<boolean>(false);
   const [inputText, setInputText] = useState<string>("");
-  const [attachedImage, setAttachedImage] = useState<string | null>(null);
+  const [attachedImage, setAttachedImage] = useState<{
+    dataUrl: string;
+    sizeKb: number;
+  } | null>(null);
   const [isSending, setIsSending] = useState<boolean>(false);
   const [isRecording, setIsRecording] = useState<boolean>(false);
-  const [voiceNotice, setVoiceNotice] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -148,37 +157,54 @@ export function HybridPatientChat({
     }
   }, [messages, isSending]);
 
-  const handleResetChat = useCallback(() => {
+  /**
+   * HARD SESSION RESET: Clears sessionId, messages, ticket, attached image,
+   * and sets forceResetNextTurn=true so zero old turns leak into the next case.
+   */
+  const handleHardResetChat = useCallback(() => {
     setSessionId(null);
-    setMessages([INITIAL_WELCOME_MESSAGE]);
+    setForceResetNextTurn(true);
+    setMessages([
+      {
+        ...INITIAL_WELCOME_MESSAGE,
+        id: `welcome-${Date.now()}`,
+        timestamp: new Date().toISOString(),
+      },
+    ]);
     setQuickChips(STARTER_CHIPS);
     setCurrentStage("INTAKE");
     setNeedsPhotoHint(false);
     setInputText("");
     setAttachedImage(null);
-    setVoiceNotice(null);
+    setNotice(null);
   }, []);
 
   useEffect(() => {
     if (resetSignal > 0) {
-      handleResetChat();
+      handleHardResetChat();
     }
-  }, [resetSignal, handleResetChat]);
+  }, [resetSignal, handleHardResetChat]);
 
   const sendMessage = useCallback(
     async (textOverride?: string) => {
       const text = (textOverride ?? inputText).trim();
-      if (!text || isSending) return;
+      const imageToSend = attachedImage?.dataUrl ?? null;
 
-      const imageToSend = attachedImage;
+      // Allow sending with text, OR photo-only, OR text + photo!
+      if ((!text && !imageToSend) || isSending) return;
+
+      const displayText =
+        text || "أرفقت صورة سريرية/أشعة للسن، يرجى الاطلاع عليها ومساعدتي بالفرز الأولي.";
+
       setInputText("");
       setAttachedImage(null);
+      setNotice(null);
       setIsSending(true);
 
       const userBubble: ChatMessageItem = {
         id: `user-${Date.now()}`,
         role: "user",
-        text,
+        text: displayText,
         imagePreview: imageToSend,
         timestamp: new Date().toISOString(),
       };
@@ -189,8 +215,9 @@ export function HybridPatientChat({
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            sessionId,
-            message: text,
+            sessionId: forceResetNextTurn ? null : sessionId,
+            resetSession: forceResetNextTurn,
+            message: displayText,
             imageBase64: imageToSend,
           }),
         });
@@ -200,6 +227,7 @@ export function HybridPatientChat({
           throw new Error(data.error || "تعذّر الاتصال بالوكيل");
         }
 
+        setForceResetNextTurn(false);
         setSessionId(data.sessionId);
         setCurrentStage(data.response.triageStage || "CLARIFYING");
         setNeedsPhotoHint(Boolean(data.response.needsPhotoHint));
@@ -240,10 +268,10 @@ export function HybridPatientChat({
         setIsSending(false);
       }
     },
-    [attachedImage, inputText, isSending, onTraceUpdate, sessionId]
+    [attachedImage, forceResetNextTurn, inputText, isSending, onTraceUpdate, sessionId]
   );
 
-  // Allow Mission Control Judge Traps to inject prompts directly into the chat
+  // Mission Control Judge Trap injection starts cleanly on a fresh session
   useEffect(() => {
     if (
       externalPrompt &&
@@ -258,18 +286,27 @@ export function HybridPatientChat({
   const handleImageChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    setNotice(null);
     try {
       const compressed = await compressImageToBase64(file);
+      if (compressed.sizeKb > 2800) {
+        setNotice("حجم الصورة بعد الضغط ما زال كبيراً؛ يرجى اختيار صورة أصغر.");
+        return;
+      }
       setAttachedImage(compressed);
-    } catch {
-      setVoiceNotice("تعذّر ضغط الصورة؛ يرجى اختيار صورة بصيغة JPG أو PNG.");
+    } catch (err) {
+      setNotice(
+        err instanceof Error
+          ? err.message
+          : "تعذّر ضغط الصورة؛ يرجى اختيار صورة JPG أو PNG."
+      );
     } finally {
       if (fileInputRef.current) fileInputRef.current.value = "";
     }
   };
 
   const toggleVoiceInput = () => {
-    setVoiceNotice(null);
+    setNotice(null);
     if (isRecording && recognitionRef.current) {
       recognitionRef.current.stop();
       setIsRecording(false);
@@ -283,7 +320,7 @@ export function HybridPatientChat({
     const SpeechRec = win.SpeechRecognition || win.webkitSpeechRecognition;
 
     if (!SpeechRec) {
-      setVoiceNotice("الإدخال الصوتي غير مدعوم في هذا المتصفح (يدعمه Chrome و Edge).");
+      setNotice("الإدخال الصوتي غير مدعوم في هذا المتصفح (يدعمه Chrome و Edge).");
       return;
     }
 
@@ -300,7 +337,7 @@ export function HybridPatientChat({
       };
       rec.onerror = () => {
         setIsRecording(false);
-        setVoiceNotice("تعذّر التقاط الصوت (تأكد من إذن المايكروفون).");
+        setNotice("تعذّر التقاط الصوت (تأكد من إذن المايكروفون).");
       };
       rec.onend = () => {
         setIsRecording(false);
@@ -310,7 +347,7 @@ export function HybridPatientChat({
       setIsRecording(true);
     } catch {
       setIsRecording(false);
-      setVoiceNotice("تعذّر تشغيل الإدخال الصوتي.");
+      setNotice("تعذّر تشغيل الإدخال الصوتي.");
     }
   };
 
@@ -322,7 +359,7 @@ export function HybridPatientChat({
         compact ? "h-[680px]" : "h-[740px]"
       }`}
     >
-      {/* Persistent Non-Diagnosis Medical Disclaimer Bar */}
+      {/* Persistent Non-Diagnosis Medical Disclaimer Bar + Hard New-Case Reset */}
       <div className="bg-slate-100 border-b border-slate-300 px-3.5 py-2 flex items-start justify-between gap-2">
         <div className="flex items-start gap-2 text-[11px] leading-relaxed text-slate-800">
           <ShieldAlert className="w-4 h-4 text-[#0D6E6E] shrink-0 mt-0.5" />
@@ -330,11 +367,12 @@ export function HybridPatientChat({
         </div>
         <button
           type="button"
-          onClick={handleResetChat}
-          title="بدء محادثة جديدة"
-          className="shrink-0 p-1.5 border border-slate-300 bg-white hover:bg-slate-900 hover:text-white text-slate-700 transition-colors rounded-none"
+          onClick={handleHardResetChat}
+          title="بدء جلسة جديدة تماماً بدون أي بيانات سابقة"
+          className="shrink-0 px-2.5 py-1.5 text-[11px] font-bold border border-slate-900 bg-white hover:bg-[#0F172A] hover:text-white text-[#0F172A] flex items-center gap-1 transition-colors rounded-none"
         >
-          <RotateCcw className="w-3.5 h-3.5" />
+          <PlusSquare className="w-3.5 h-3.5" />
+          <span>حجز لحالة أخرى / شخص آخر</span>
         </button>
       </div>
 
@@ -379,7 +417,7 @@ export function HybridPatientChat({
               className={`flex flex-col ${isUser ? "items-start" : "items-end"}`}
             >
               <div
-                className={`max-w-[92%] border rounded-none p-3.5 text-sm leading-relaxed whitespace-pre-line ${
+                className={`max-w-[94%] border rounded-none p-3.5 text-sm leading-relaxed whitespace-pre-line ${
                   isUser
                     ? "bg-[#0F172A] text-white border-[#0F172A]"
                     : isEmergency
@@ -392,7 +430,9 @@ export function HybridPatientChat({
                 {isEmergency && (
                   <div className="mb-2 pb-2 border-b border-[#B91C1C] flex items-center gap-2 text-[#B91C1C] font-bold text-xs">
                     <AlertTriangle className="w-4 h-4 shrink-0" />
-                    <span>بوابة الطوارئ الحتمية — تم إيقاف الحجز فوراً (اتصل 122 أو توجه للطوارئ)</span>
+                    <span>
+                      بوابة الطوارئ الحتمية — تم إيقاف الحجز فوراً (اتصل 122 أو توجه للطوارئ)
+                    </span>
                   </div>
                 )}
 
@@ -420,6 +460,7 @@ export function HybridPatientChat({
                   <BookingTicketCard
                     ticket={msg.bookingTicket}
                     isWaitlist={msg.triageStage === "WAITLISTED"}
+                    onStartNewCase={handleHardResetChat}
                   />
                 )}
               </div>
@@ -434,7 +475,7 @@ export function HybridPatientChat({
           <div className="flex items-end flex-col">
             <div className="border border-slate-300 bg-[#F8F9FA] px-3.5 py-2.5 text-xs text-slate-600 flex items-center gap-2 rounded-none">
               <Sparkles className="w-3.5 h-3.5 text-[#0D6E6E] animate-pulse" />
-              <span>جارٍ الفرز السريري ومطابقة شفتات الطلبة الثابتة...</span>
+              <span>جارٍ الفرز السريري ومطابقة الشفتات الثابتة...</span>
             </div>
           </div>
         )}
@@ -462,24 +503,25 @@ export function HybridPatientChat({
         </div>
       )}
 
-      {/* Photo / X-Ray Hint & Preview */}
-      {(needsPhotoHint || attachedImage || voiceNotice) && (
+      {/* Photo / X-Ray Preview & Notices */}
+      {(needsPhotoHint || attachedImage || notice) && (
         <div className="px-3.5 py-2 border-t border-slate-200 bg-white flex flex-wrap items-center justify-between gap-2 text-xs">
           {attachedImage && (
-            <div className="flex items-center gap-2 border border-[#0D6E6E] bg-[#0D6E6E]/5 px-2 py-1">
+            <div className="flex items-center gap-2 border border-[#0D6E6E] bg-[#0D6E6E]/5 px-2.5 py-1">
               {/* eslint-disable-next-line @next/next/no-img-element */}
               <img
-                src={attachedImage}
+                src={attachedImage.dataUrl}
                 alt="معاينة الصورة المرفقة"
-                className="w-8 h-8 object-cover border border-slate-400"
+                className="w-9 h-9 object-cover border border-slate-500"
               />
-              <span className="text-[#0D6E6E] font-semibold">
-                صورة/أشعة مضغوطة جاهزة للإرسال
+              <span className="text-[#0D6E6E] font-bold tabular-nums">
+                صورة/أشعة جاهزة للإرسال ({attachedImage.sizeKb} KB)
               </span>
               <button
                 type="button"
                 onClick={() => setAttachedImage(null)}
                 className="p-0.5 text-slate-600 hover:text-[#B91C1C]"
+                title="إزالة الصورة"
               >
                 <X className="w-3.5 h-3.5" />
               </button>
@@ -488,19 +530,17 @@ export function HybridPatientChat({
 
           {!attachedImage && needsPhotoHint && (
             <div className="text-[#0D6E6E] text-[11px] font-semibold">
-              تلميح: رفع صورة واضحة للسن أو صورة أشعة (اختياري) يساعد المُقيّم المختص على دقة الفرز.
+              تلميح: يمكنك رفع صورة للسن أو أشعة (اختياري) — ستُعرض أيضاً على المُقيّم المختص (HITL).
             </div>
           )}
 
-          {voiceNotice && (
-            <div className="text-[#B45309] text-[11px] font-semibold">
-              {voiceNotice}
-            </div>
+          {notice && (
+            <div className="text-[#B45309] text-[11px] font-semibold">{notice}</div>
           )}
         </div>
       )}
 
-      {/* Multimodal Input Bar */}
+      {/* Multimodal Input Bar (Text + Photo/X-Ray + ar-IQ Voice) */}
       <form
         onSubmit={(e) => {
           e.preventDefault();
@@ -520,9 +560,14 @@ export function HybridPatientChat({
           type="button"
           onClick={() => fileInputRef.current?.click()}
           title="رفع صورة سن أو أشعة (تُضغط تلقائياً)"
-          className="p-2.5 border border-slate-300 bg-[#F8F9FA] hover:border-slate-900 text-slate-700 transition-colors rounded-none shrink-0"
+          className={`px-2.5 py-2.5 border transition-colors rounded-none shrink-0 flex items-center gap-1 text-xs font-bold ${
+            attachedImage
+              ? "bg-[#0D6E6E] text-white border-[#0D6E6E]"
+              : "bg-[#F8F9FA] text-slate-700 border-slate-300 hover:border-slate-900"
+          }`}
         >
           <Camera className="w-4 h-4" />
+          <span className="hidden sm:inline">صورة/أشعة</span>
         </button>
 
         <button
@@ -542,14 +587,14 @@ export function HybridPatientChat({
           type="text"
           value={inputText}
           onChange={(e) => setInputText(e.target.value)}
-          placeholder="اكتب شكواك باللهجة العراقية (مثال: عندي سن أمامي يوجعني من الكرادة)..."
+          placeholder="اكتب شكواك باللهجة العراقية أو أرسل صورة مباشرة..."
           className="flex-1 px-3 py-2 text-sm border border-slate-300 focus:border-[#0D6E6E] focus:outline-none bg-white rounded-none"
           disabled={isSending}
         />
 
         <button
           type="submit"
-          disabled={isSending || !inputText.trim()}
+          disabled={isSending || (!inputText.trim() && !attachedImage)}
           className="px-4 py-2.5 bg-[#0D6E6E] hover:bg-[#095454] disabled:bg-slate-300 text-white font-bold text-sm flex items-center gap-1.5 border border-slate-900 disabled:border-slate-300 transition-colors rounded-none shrink-0"
         >
           <Send className="w-4 h-4" />
