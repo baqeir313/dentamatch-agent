@@ -225,11 +225,39 @@ export async function findMatchingStudents(
           ...(input.exactClinicId ? { clinicId: input.exactClinicId } : {}),
         },
       },
-      include: {
+      select: {
+        id: true,
+        category: true,
+        dayOfWeek: true,
+        dayLabelAr: true,
+        startTime: true,
+        endTime: true,
+        maxPatientsPerShift: true,
         student: {
-          include: {
-            clinic: true,
-            requirements: true,
+          select: {
+            id: true,
+            fullName: true,
+            showPhoneToConfirmedPatients: true,
+            year: true,
+            groupName: true,
+            clinic: {
+              select: {
+                id: true,
+                nameAr: true,
+                districtAr: true,
+                addressAr: true,
+                feePolicyAr: true,
+                gateProtocolAr: true,
+                preventionMaxAge: true,
+              },
+            },
+            requirements: {
+              select: {
+                category: true,
+                requiredCount: true,
+                completedCount: true,
+              },
+            },
           },
         },
         appointments: {
@@ -241,6 +269,9 @@ export async function findMatchingStudents(
                 AppointmentStatus.IN_TREATMENT,
               ],
             },
+          },
+          select: {
+            scheduledDate: true,
           },
         },
       },

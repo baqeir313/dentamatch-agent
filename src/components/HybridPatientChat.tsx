@@ -74,6 +74,12 @@ const PROGRESS_STEPS = [
   { key: "BOOKED", label: "تأكيد الفحص المبدئي" },
 ];
 
+const CLINICAL_LOADING_STAGES = [
+  "جاري فحص علامات الطوارئ...",
+  "تحليل الحالة وتحديد العيادة المناسبة...",
+  "مطابقة أقرب شفت ثابت (08:30)...",
+] as const;
+
 function getStepIndex(stage: string): number {
   if (stage === "BOOKED" || stage === "WAITLISTED") return 3;
   if (stage === "SHIFT_SELECTION" || stage === "CONFIRMATION" || stage === "HITL_ESCALATED")
@@ -143,6 +149,7 @@ export function HybridPatientChat({
     sizeKb: number;
   } | null>(null);
   const [isSending, setIsSending] = useState<boolean>(false);
+  const [loadingStageIndex, setLoadingStageIndex] = useState<number>(0);
   const [isRecording, setIsRecording] = useState<boolean>(false);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -150,6 +157,27 @@ export function HybridPatientChat({
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const recognitionRef = useRef<BrowserSpeechRecognition | null>(null);
   const lastExternalIdRef = useRef<number | null>(null);
+  const sendingRef = useRef<boolean>(false);
+
+  // Silent one-time cold-start pre-warm of Next.js route + Neon PostgreSQL pool on mount
+  useEffect(() => {
+    void fetch("/api/health", { method: "GET", cache: "no-store" }).catch(() => {});
+  }, []);
+
+  // Progressive Arabic clinical status cycling while awaiting agent response
+  useEffect(() => {
+    if (!isSending) {
+      setLoadingStageIndex(0);
+      return;
+    }
+    setLoadingStageIndex(0);
+    const interval = window.setInterval(() => {
+      setLoadingStageIndex((prev) =>
+        prev < CLINICAL_LOADING_STAGES.length - 1 ? prev + 1 : prev
+      );
+    }, 1150);
+    return () => window.clearInterval(interval);
+  }, [isSending]);
 
   useEffect(() => {
     if (scrollRef.current) {
@@ -191,11 +219,13 @@ export function HybridPatientChat({
       const imageToSend = attachedImage?.dataUrl ?? null;
 
       // Allow sending with text, OR photo-only, OR text + photo!
-      if ((!text && !imageToSend) || isSending) return;
+      // Synchronous ref lock prevents duplicate double-submit before React re-renders.
+      if ((!text && !imageToSend) || isSending || sendingRef.current) return;
 
       const displayText =
         text || "أرفقت صورة سريرية/أشعة للسن، يرجى الاطلاع عليها ومساعدتي بالفرز الأولي.";
 
+      sendingRef.current = true;
       setInputText("");
       setAttachedImage(null);
       setNotice(null);
@@ -265,6 +295,7 @@ export function HybridPatientChat({
           },
         ]);
       } finally {
+        sendingRef.current = false;
         setIsSending(false);
       }
     },
@@ -473,9 +504,14 @@ export function HybridPatientChat({
 
         {isSending && (
           <div className="flex items-end flex-col">
-            <div className="border border-slate-300 bg-[#F8F9FA] px-3.5 py-2.5 text-xs text-slate-600 flex items-center gap-2 rounded-none">
-              <Sparkles className="w-3.5 h-3.5 text-[#0D6E6E] animate-pulse" />
-              <span>جارٍ الفرز السريري ومطابقة الشفتات الثابتة...</span>
+            <div
+              className="border border-slate-300 bg-[#F8F9FA] px-3.5 py-2.5 text-xs text-slate-700 flex items-center gap-2 rounded-none"
+              aria-live="polite"
+            >
+              <Sparkles className="w-3.5 h-3.5 text-[#0D6E6E] animate-pulse shrink-0" />
+              <span className="font-medium">
+                {CLINICAL_LOADING_STAGES[loadingStageIndex]}
+              </span>
             </div>
           </div>
         )}

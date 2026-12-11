@@ -14,6 +14,7 @@ dentamatch-agent/
 ├── PROGRESS.md                           # Phase 0 + Waves 1–5 + Field-Reality Upgrade (Stages 0–5) tracker
 ├── README.md                             # Bilingual project overview & Vercel deployment guide
 ├── prisma7.config.ts                     # Prisma 7 CLI datasource & migrations config
+├── vercel.json                           # Vercel region pinning (["fra1"], aligned with Neon eu-central-1)
 ├── prisma/
 │   ├── schema.prisma                     # Neon PostgreSQL schema (11 Enums, 10 Models)
 │   └── seed.ts                           # Fast batch createMany Iraqi dental clinics demo seeder
@@ -28,7 +29,7 @@ dentamatch-agent/
     │   ├── engine/                       # PURE DETERMINISTIC TYPESCRIPT ENGINE (ZERO LLM CALLS)
     │   │   ├── clinicalRules.ts          # 11 clinics + Ortho exclusion + Prostho 5/6 + Pedo IDs + 48h window
     │   │   ├── safety.ts                 # Deterministic emergency red-flag & NO RX medication guardrails
-    │   │   ├── logger.ts                 # Structured AgentLog persistence helper
+    │   │   ├── logger.ts                 # Batched AgentLog helper (in-memory pendingLogs + createMany flush)
     │   │   ├── matching.ts               # Baghdad proximity + 08:30 fixed shifts + same-day handoff matcher
     │   │   ├── booking.ts                # Atomic slot locking + Multi-Clinic detection + two-tier waitlist
     │   │   ├── backfill.ts               # Two-Tier Auto-Backfill (PRE_SHIFT_EXTERNAL & INTRA_SHIFT_15MIN_CAMPUS)
@@ -37,10 +38,10 @@ dentamatch-agent/
     │   │   ├── walkin.ts                 # Instant Companion Plus-One & Radiology Walk-in colleague matcher
     │   │   └── shiftPool.ts              # Shift Pooling & Smart Overbooking no-show absorption calculator
     │   └── agent/                        # DIRECT GEMINI FUNCTION-CALLING LAYER (@google/genai 3.7.0)
-    │       ├── gemini.ts                 # Smart Router on generativelanguage.googleapis.com (v1beta): gemini-flash-latest / gemini-pro-latest -> gemini-3.7-flash -> gemini-3.6-flash
-    │       ├── prompts.ts                # Iraqi Arabic triage prompt + pre-booking completeness + Ticket schema
-    │       ├── tools.ts                  # 5 Zod tools + validateRealFullName + stripPhoneNumbers + Option #2 binding
-    │       └── orchestrator.ts           # Safety pre-gate + resetSession isolation + LLM_ERROR telemetry
+    │       ├── gemini.ts                 # Low-latency Smart Router (ThinkingLevel.MINIMAL + 5-min 429/503 circuit breaker): gemini-3.5-flash-lite -> gemini-flash-lite-latest -> gemini-3.1-flash-lite -> gemini-3.5/3.6-flash
+    │       ├── prompts.ts                # Iraqi Arabic triage prompt + parallel/anti-redundant tool rules + Ticket schema
+    │       ├── tools.ts                  # 5 Zod tools + anti-hallucination name guard + stripPhoneNumbers + Option #2 binding
+    │       └── orchestrator.ts           # Safety pre-gate + parallel tools + after() batch telemetry + post-booking short-circuit + HITL media persistence
     ├── components/
     │   ├── Navbar.tsx                    # Persistent Swiss Editorial RTL top navigation
     │   ├── BookingTicketCard.tsx         # 100% Free badge + Gate Protocol + Pedo IDs + Gate Arrival & Patient Cancel
@@ -52,7 +53,8 @@ dentamatch-agent/
         ├── student/page.tsx              # Demo-Mode Student Dashboard (Screening vs Active Treatment + Walk-in + Privacy)
         ├── admin/page.tsx                # Dean Analytics + Shift Pooling + HITL Reviewer + ID Card Thumbnails
         ├── demo/page.tsx                 # Live 3-Column Mission Control (6 Judge Traps + Pre-Shift & Minute-15 Backfill)
-        └── api/                          # 16 force-dynamic Next.js 16 Route Handlers
+        └── api/                          # 17 force-dynamic Next.js 16 Route Handlers
+            ├── health/route.ts           # Lightweight DB SELECT 1 pre-warm & health endpoint (fra1)
             ├── chat/route.ts
             ├── students/route.ts
             ├── students/[id]/verify/route.ts
@@ -82,4 +84,5 @@ dentamatch-agent/
 - [x] **Stage 2 (Deterministic Engine):** 12/12 assertions passed (`verify-engine.ts`) — Prostho 5/6 buffers, Pedo ID gate, separated `IN_TREATMENT`/`LAB_REDO`/`COMPLETE_TREATMENT`, Minute-15 Campus Backfill, Same-Day `Y5 → Y4` Handoff, Instant Walk-in, Multi-Clinic detection, Shift Pooling
 - [x] **Stage 3 (Agent, Vision, Privacy & 16 APIs):** Fixed photo-only/multimodal chat, Option #2 exact shift binding, real full-name validator, phone stripping from `clinicalSummaryAr`, `resetSession` isolation, `LLM_ERROR` telemetry, plus 5 new API routes
 - [x] **Stage 4 (Functional UI Wiring):** Updated `BookingTicketCard` (Gate Arrival + Patient Cancel + Free/Gate/Pedo banners), `HybridPatientChat` (working Photo/X-Ray + Hard Reset), `/student` (`Demo Mode` badge, privacy toggle, Walk-in modal, Screening vs Active Treatment tabs, `Lab Redo`, `AI-First → Human` Call/WhatsApp), `/admin` (`HITL`, Shift Pooling table, ID card thumbnails), `/demo` (Pre-Shift + Minute-15 Campus Backfill buttons)
-- [x] **Stage 5 (Verification Gate):** `tsc --noEmit` (0 errors), `npm run build` (0 errors), `verify-engine.ts` (12/12 PASS), `verify-live-agent.ts` (**6/6 PASS on 100% live Gemini `gemini-flash-latest` / `gemini-3.7-flash` — ZERO fallback**), live browser E2E across all 4 routes (0 console/page/hydration/HTTP errors)
+- [x] **Stage 5 (Verification Gate):** `tsc --noEmit` (0 errors), `npm run build` (0 errors, 0 warnings), `verify-engine.ts` (12/12 PASS), `verify-live-agent.ts` (**6/6 PASS on 100% live `gemini-3.5-flash-lite` — ZERO fallback, 28.7s full suite**), live browser E2E across all 4 routes (0 console/page/hydration/HTTP errors)
+- [x] **Low-Latency Optimization:** Cut single LLM call `59,548 ms -> 790–1,216 ms` (`ThinkingLevel.MINIMAL` + 5-min circuit breaker), batched `after()` telemetry, parallel `Promise.all` tools, lean Prisma `select`, `fra1` region pinning (`vercel.json`), `/api/health` pre-warm (`84 ms` warm DB ping), and progressive Arabic chat loading UX (avg live `/api/chat` turn: **`3,525 ms`**)

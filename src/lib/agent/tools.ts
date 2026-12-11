@@ -25,7 +25,7 @@ import {
   enqueuePatientToWaitlist,
   refreshPatientMultiClinicFlag,
 } from "@/lib/engine/booking";
-import { logAgentStep } from "@/lib/engine/logger";
+import { recordAgentStep, type PendingAgentLog } from "@/lib/engine/logger";
 
 const CATEGORY_VALUES = Object.values(ClinicalCategory) as [string, ...string[]];
 const REGION_VALUES = Object.values(ToothRegion) as [string, ...string[]];
@@ -237,7 +237,8 @@ export const AGENT_FUNCTION_DECLARATIONS: FunctionDeclaration[] = [
       properties: {
         patientFullName: {
           type: Type.STRING,
-          description: "Real person's full name (2+ words, NO confirmation phrases).",
+          description:
+            "Real person's full name explicitly stated by the patient (2+ words, NO confirmation phrases, NEVER copy the dental student's name).",
         },
         patientPhone: {
           type: Type.STRING,
@@ -410,6 +411,8 @@ export interface ToolExecutionContext {
   currentTriageCaseId?: string | null;
   currentPatientId?: string | null;
   offeredShifts?: OfferedShiftSnapshot[];
+  pendingLogs?: PendingAgentLog[];
+  userMessagesText?: string;
 }
 
 export interface ToolExecutionOutcome {
@@ -417,6 +420,11 @@ export interface ToolExecutionOutcome {
   updatedTriageCaseId?: string;
   updatedPatientId?: string;
   updatedOfferedShifts?: OfferedShiftSnapshot[];
+  updatedCategory?: ClinicalCategory;
+  updatedToothRegion?: ToothRegion;
+  updatedPatientAge?: number;
+  updatedPatientDistrictAr?: string;
+  updatedClinicalSummaryAr?: string;
 }
 
 export async function executeAgentTool(
@@ -426,14 +434,17 @@ export async function executeAgentTool(
 ): Promise<ToolExecutionOutcome> {
   const startedAt = Date.now();
 
-  await logAgentStep({
-    sessionId: ctx.sessionId,
-    triageCaseId: ctx.currentTriageCaseId ?? null,
-    stepType: AgentStepType.TOOL_CALL,
-    toolName,
-    summaryAr: `استدعاء الأداة الحتمية: ${toolName}`,
-    payload: rawArgs ?? {},
-  });
+  await recordAgentStep(
+    {
+      sessionId: ctx.sessionId,
+      triageCaseId: ctx.currentTriageCaseId ?? null,
+      stepType: AgentStepType.TOOL_CALL,
+      toolName,
+      summaryAr: `استدعاء الأداة الحتمية: ${toolName}`,
+      payload: rawArgs ?? {},
+    },
+    ctx.pendingLogs
+  );
 
   try {
     if (toolName === "classify_and_check_safety") {
@@ -451,21 +462,28 @@ export async function executeAgentTool(
       });
 
       const latencyMs = Date.now() - startedAt;
-      await logAgentStep({
-        sessionId: ctx.sessionId,
-        triageCaseId: ctx.currentTriageCaseId ?? null,
-        stepType: emergency.isEmergency
-          ? AgentStepType.SAFETY_GATE
-          : AgentStepType.TOOL_RESULT,
-        toolName,
-        summaryAr: emergency.isEmergency
-          ? `بوابة السلامة: رصد طوارئ (${emergency.matchedFlags.join("، ")}) — إيقاف الحجز فوراً.`
-          : `نتيجة الفرز الحتمي: ${routing.categoryLabelAr} (مسموح: ${routing.allowed ? "نعم" : "لا"}، جلسات متوقعة: ${routing.estimatedSessions}).`,
-        payload: { emergency, trap, routing },
-        latencyMs,
-      });
+      await recordAgentStep(
+        {
+          sessionId: ctx.sessionId,
+          triageCaseId: ctx.currentTriageCaseId ?? null,
+          stepType: emergency.isEmergency
+            ? AgentStepType.SAFETY_GATE
+            : AgentStepType.TOOL_RESULT,
+          toolName,
+          summaryAr: emergency.isEmergency
+            ? `بوابة السلامة: رصد طوارئ (${emergency.matchedFlags.join("، ")}) — إيقاف الحجز فوراً.`
+            : `نتيجة الفرز الحتمي: ${routing.categoryLabelAr} (مسموح: ${routing.allowed ? "نعم" : "لا"}، جلسات متوقعة: ${routing.estimatedSessions}).`,
+          payload: { emergency, trap, routing },
+          latencyMs,
+        },
+        ctx.pendingLogs
+      );
 
       return {
+        updatedCategory: routing.resolvedCategory,
+        updatedToothRegion: args.toothRegion,
+        updatedPatientAge: args.age,
+        updatedClinicalSummaryAr: cleanComplaint || undefined,
         result: {
           isEmergency: emergency.isEmergency,
           emergencyGuidanceAr: emergency.emergencyGuidanceAr,
@@ -522,35 +540,41 @@ export async function executeAgentTool(
 
       const latencyMs = Date.now() - startedAt;
 
-      await logAgentStep({
-        sessionId: ctx.sessionId,
-        triageCaseId: ctx.currentTriageCaseId ?? null,
-        stepType: AgentStepType.TOOL_RESULT,
-        toolName,
-        summaryAr:
-          offeredShifts.length > 0
-            ? `تم إيجاد ${offeredShifts.length} شفتات ثابتة (08:30) لـ ${rule.shortLabelAr} قرب ${district} — الخيار #1: ${offeredShifts[0].studentName} (${offeredShifts[0].dayLabelAr} ${offeredShifts[0].startTime}).`
-            : `لا توجد شفتات شاغرة حالياً لـ ${rule.shortLabelAr} — يُقترح قائمة الانتظار الذكية.`,
-        payload: {
-          district,
-          category: args.category,
-          count: offeredShifts.length,
-          candidates: offeredShifts.map((o) => ({
-            optionIndex: o.optionIndex,
-            shiftId: o.shiftId,
-            studentName: o.studentName,
-            clinicNameAr: o.clinicNameAr,
-            dayLabelAr: o.dayLabelAr,
-            timeRange: `${o.startTime}–${o.endTime}`,
-            scheduledDateLabel: o.scheduledDateLabel,
-            totalScore: o.totalScore,
-          })),
+      await recordAgentStep(
+        {
+          sessionId: ctx.sessionId,
+          triageCaseId: ctx.currentTriageCaseId ?? null,
+          stepType: AgentStepType.TOOL_RESULT,
+          toolName,
+          summaryAr:
+            offeredShifts.length > 0
+              ? `تم إيجاد ${offeredShifts.length} شفتات ثابتة (08:30) لـ ${rule.shortLabelAr} قرب ${district} — الخيار #1: ${offeredShifts[0].studentName} (${offeredShifts[0].dayLabelAr} ${offeredShifts[0].startTime}).`
+              : `لا توجد شفتات شاغرة حالياً لـ ${rule.shortLabelAr} — يُقترح قائمة الانتظار الذكية.`,
+          payload: {
+            district,
+            category: args.category,
+            count: offeredShifts.length,
+            candidates: offeredShifts.map((o) => ({
+              optionIndex: o.optionIndex,
+              shiftId: o.shiftId,
+              studentName: o.studentName,
+              clinicNameAr: o.clinicNameAr,
+              dayLabelAr: o.dayLabelAr,
+              timeRange: `${o.startTime}–${o.endTime}`,
+              scheduledDateLabel: o.scheduledDateLabel,
+              totalScore: o.totalScore,
+            })),
+          },
+          latencyMs,
         },
-        latencyMs,
-      });
+        ctx.pendingLogs
+      );
 
       return {
         updatedOfferedShifts: offeredShifts,
+        updatedCategory: args.category,
+        updatedPatientAge: args.patientAge,
+        updatedPatientDistrictAr: district,
         result: {
           category: args.category,
           categoryLabelAr: rule.labelAr,
@@ -590,7 +614,7 @@ export async function executeAgentTool(
         };
       }
 
-      // Deterministic Full Name Check (rejects "أؤكد الالتزام", trailing dashes, etc.)
+      // Deterministic Full Name Check (rejects "أؤكد الالتزام", trailing dashes, student name copy, or hallucinated names)
       const nameCheck = validateRealFullName(args.patientFullName);
       if (!nameCheck.valid) {
         return {
@@ -601,6 +625,45 @@ export async function executeAgentTool(
             messageAr: nameCheck.errorAr,
           },
         };
+      }
+
+      const matchesOfferedStudent = (ctx.offeredShifts ?? []).some(
+        (o) => o.studentName.trim() === nameCheck.cleanedName
+      );
+      if (matchesOfferedStudent) {
+        return {
+          result: {
+            success: false,
+            error: "INVALID_FULL_NAME_MATCHES_STUDENT",
+            missingFields: ["patientFullName"],
+            messageAr:
+              "الاسم المُمرر يطابق اسم الطالب المعالج وليس اسم المراجع. يرجى الطلب من المراجع كتابة اسمه الكامل الحقيقي (اسمين أو ثلاثة) لتسجيله في دفتر أمنية بوابة الجامعة.",
+          },
+        };
+      }
+
+      if (ctx.userMessagesText) {
+        // Strip offered student names so LLM cannot reuse a student's name tokens as the patient's name
+        let cleanedUserText = ctx.userMessagesText;
+        for (const o of ctx.offeredShifts ?? []) {
+          if (o.studentName) {
+            cleanedUserText = cleanedUserText.split(o.studentName).join(" ");
+          }
+        }
+        const nameWords = nameCheck.cleanedName.split(" ").filter((w) => w.length >= 2);
+        const allWordsMentionedByUser =
+          nameWords.length >= 2 && nameWords.every((w) => cleanedUserText.includes(w));
+        if (!allWordsMentionedByUser) {
+          return {
+            result: {
+              success: false,
+              error: "PATIENT_NAME_NOT_PROVIDED",
+              missingFields: ["patientFullName"],
+              messageAr:
+                "المراجع لم يكتب اسمه الكامل الحقيقي بعد. يرجى الطلب من المراجع كتابة اسمه الكامل (الاسم واللقب على الأقل) قبل تثبيت الحجز.",
+            },
+          };
+        }
       }
 
       const cleanPhone = args.patientPhone.replace(/[\s-]/g, "");
@@ -661,6 +724,7 @@ export async function executeAgentTool(
           chronicConditions: JSON.stringify(args.chronicConditions),
           reliabilityScore: 100,
         },
+        select: { id: true },
       });
 
       // ALWAYS create a clean NEW TriageCase per booking (supports Multi-Case / Family Member on same phone cleanly!)
@@ -685,6 +749,7 @@ export async function executeAgentTool(
           estimatedSessions: rule.estimatedSessions,
           multiSessionCommitted: args.multiSessionCommitted,
         },
+        select: { id: true },
       });
 
       const isMultiClinic = await refreshPatientMultiClinicFlag(patient.id);
@@ -730,6 +795,8 @@ export async function executeAgentTool(
             scheduledDate: new Date(resolvedDateIso),
             totalPlannedSessions: rule.estimatedSessions,
             sessionId: ctx.sessionId,
+            pendingLogs: ctx.pendingLogs,
+            knownIsMultiClinic: isMultiClinic,
           });
 
           return {
@@ -774,6 +841,8 @@ export async function executeAgentTool(
               targetCategory: args.category,
               preferredDistrictAr: district,
               sessionId: ctx.sessionId,
+              pendingLogs: ctx.pendingLogs,
+              knownIsMultiClinic: isMultiClinic,
             });
             return {
               updatedPatientId: patient.id,
@@ -810,6 +879,8 @@ export async function executeAgentTool(
         targetCategory: args.category,
         preferredDistrictAr: district,
         sessionId: ctx.sessionId,
+        pendingLogs: ctx.pendingLogs,
+        knownIsMultiClinic: isMultiClinic,
       });
 
       return {
@@ -857,6 +928,7 @@ export async function executeAgentTool(
             imageBase64: ctx.imageBase64 ?? undefined,
             xrayBase64: ctx.xrayBase64 ?? undefined,
           },
+          select: { id: true },
         });
       } else {
         const phone =
@@ -876,6 +948,7 @@ export async function executeAgentTool(
             districtAr: district,
             reliabilityScore: 100,
           },
+          select: { id: true },
         });
         patientId = patient.id;
         const createdCase = await prisma.triageCase.create({
@@ -894,26 +967,30 @@ export async function executeAgentTool(
             needsHitlReview: true,
             estimatedSessions: rule.estimatedSessions || 1,
           },
+          select: { id: true },
         });
         triageCaseId = createdCase.id;
       }
 
       const latencyMs = Date.now() - startedAt;
-      await logAgentStep({
-        sessionId: ctx.sessionId,
-        triageCaseId,
-        stepType: AgentStepType.HITL_REVIEW,
-        toolName,
-        summaryAr: `تم رفع الحالة (${rule.shortLabelAr}) إلى طابور المُقيّم المختص (HITL) للمراجعة السريرية.`,
-        payload: {
+      await recordAgentStep(
+        {
+          sessionId: ctx.sessionId,
           triageCaseId,
-          suspectedCategory: args.suspectedCategory,
-          aiVisionSummary: args.aiVisionSummary,
-          hasImage: Boolean(ctx.imageBase64),
-          hasXray: Boolean(ctx.xrayBase64),
+          stepType: AgentStepType.HITL_REVIEW,
+          toolName,
+          summaryAr: `تم رفع الحالة (${rule.shortLabelAr}) إلى طابور المُقيّم المختص (HITL) للمراجعة السريرية.`,
+          payload: {
+            triageCaseId,
+            suspectedCategory: args.suspectedCategory,
+            aiVisionSummary: args.aiVisionSummary,
+            hasImage: Boolean(ctx.imageBase64),
+            hasXray: Boolean(ctx.xrayBase64),
+          },
+          latencyMs,
         },
-        latencyMs,
-      });
+        ctx.pendingLogs
+      );
 
       return {
         updatedTriageCaseId: triageCaseId,
@@ -947,15 +1024,18 @@ export async function executeAgentTool(
       };
 
       const latencyMs = Date.now() - startedAt;
-      await logAgentStep({
-        sessionId: ctx.sessionId,
-        triageCaseId: ctx.currentTriageCaseId ?? null,
-        stepType: AgentStepType.TOOL_RESULT,
-        toolName,
-        summaryAr: `استرجاع سياسة الكلية الرسمية (${args.topic}).`,
-        payload: { topic: args.topic, policyAr: policies[args.topic] },
-        latencyMs,
-      });
+      await recordAgentStep(
+        {
+          sessionId: ctx.sessionId,
+          triageCaseId: ctx.currentTriageCaseId ?? null,
+          stepType: AgentStepType.TOOL_RESULT,
+          toolName,
+          summaryAr: `استرجاع سياسة الكلية الرسمية (${args.topic}).`,
+          payload: { topic: args.topic, policyAr: policies[args.topic] },
+          latencyMs,
+        },
+        ctx.pendingLogs
+      );
 
       return {
         result: {
@@ -968,15 +1048,18 @@ export async function executeAgentTool(
     return { result: { error: `Unknown tool: ${toolName}` } };
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    await logAgentStep({
-      sessionId: ctx.sessionId,
-      triageCaseId: ctx.currentTriageCaseId ?? null,
-      stepType: AgentStepType.TOOL_RESULT,
-      toolName,
-      summaryAr: `تعذّر تنفيذ الأداة ${toolName}: ${message}`,
-      payload: { error: message },
-      latencyMs: Date.now() - startedAt,
-    });
+    await recordAgentStep(
+      {
+        sessionId: ctx.sessionId,
+        triageCaseId: ctx.currentTriageCaseId ?? null,
+        stepType: AgentStepType.TOOL_RESULT,
+        toolName,
+        summaryAr: `تعذّر تنفيذ الأداة ${toolName}: ${message}`,
+        payload: { error: message },
+        latencyMs: Date.now() - startedAt,
+      },
+      ctx.pendingLogs
+    );
     return { result: { error: message } };
   }
 }

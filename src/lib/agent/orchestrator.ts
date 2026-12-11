@@ -1,3 +1,4 @@
+import { after } from "next/server";
 import type { Content, Part } from "@google/genai";
 import { prisma } from "@/lib/db";
 import {
@@ -10,7 +11,7 @@ import {
   generateWithSmartRouter,
   getGeminiApiKey,
   MODEL_FLASH,
-  MODEL_PRO,
+  MODEL_VISION,
 } from "@/lib/agent/gemini";
 import {
   AgentChatResponseSchema,
@@ -34,7 +35,63 @@ import {
   PEDO_MANDATORY_REQUIREMENTS_AR,
 } from "@/lib/engine/clinicalRules";
 import { normalizeBaghdadDistrict } from "@/lib/engine/matching";
-import { logAgentStep } from "@/lib/engine/logger";
+import {
+  flushAgentLogsBatch,
+  recordAgentStep,
+  type PendingAgentLog,
+} from "@/lib/engine/logger";
+
+const MAX_GEMINI_HISTORY_TURNS = 8;
+
+async function scheduleLogFlush(logs: PendingAgentLog[]): Promise<void> {
+  if (logs.length === 0) return;
+  try {
+    after(async () => {
+      await flushAgentLogsBatch(logs);
+    });
+  } catch {
+    // Fallback when invoked outside a Next.js request context (e.g., standalone tsx scripts)
+    await flushAgentLogsBatch(logs);
+  }
+}
+
+function formatAgentTrace(logs: PendingAgentLog[]) {
+  return logs.map((l) => ({
+    id: l.id,
+    stepType: l.stepType,
+    toolName: l.toolName,
+    summaryAr: l.summaryAr,
+    payloadJson: l.payloadJson,
+    latencyMs: l.latencyMs,
+    createdAt: l.createdAt.toISOString(),
+  }));
+}
+
+function buildCompactStateContext(state: SessionCollectedState): string | null {
+  const summary: Record<string, unknown> = {};
+  if (state.resolvedCategory) summary.resolvedCategory = state.resolvedCategory;
+  if (state.toothRegion) summary.toothRegion = state.toothRegion;
+  if (typeof state.patientAge === "number") summary.patientAge = state.patientAge;
+  if (state.patientDistrictAr) summary.patientDistrictAr = state.patientDistrictAr;
+  if (typeof state.selectedOptionIndex === "number") {
+    summary.selectedOptionIndex = state.selectedOptionIndex;
+  }
+  if (state.multiSessionCommitted) summary.multiSessionCommitted = true;
+  if (state.pedoGuardianConfirmed) summary.pedoGuardianConfirmed = true;
+  if (state.offeredShifts && state.offeredShifts.length > 0) {
+    summary.offeredShifts = state.offeredShifts.map((o) => ({
+      optionIndex: o.optionIndex,
+      shiftId: o.shiftId,
+      studentId: o.studentId,
+      studentName: o.studentName,
+      dayLabelAr: o.dayLabelAr,
+      time: `${o.startTime}-${o.endTime}`,
+      scheduledDateIso: o.scheduledDateIso,
+    }));
+  }
+  if (Object.keys(summary).length === 0) return null;
+  return JSON.stringify(summary);
+}
 
 export interface StoredChatMessage {
   role: "user" | "assistant";
@@ -250,6 +307,7 @@ async function runDeterministicFallbackCoordinator(params: {
   xrayBase64?: string | null;
   currentTriageCaseId?: string | null;
   currentPatientId?: string | null;
+  pendingLogs?: PendingAgentLog[];
 }): Promise<{
   response: AgentChatResponse;
   nextState: SessionCollectedState;
@@ -427,6 +485,7 @@ async function runDeterministicFallbackCoordinator(params: {
       xrayBase64: params.xrayBase64,
       currentTriageCaseId: params.currentTriageCaseId,
       currentPatientId: params.currentPatientId,
+      pendingLogs: params.pendingLogs,
     }
   );
 
@@ -489,6 +548,7 @@ async function runDeterministicFallbackCoordinator(params: {
         xrayBase64: params.xrayBase64,
         currentTriageCaseId: updatedTriageCaseId,
         currentPatientId: updatedPatientId,
+        pendingLogs: params.pendingLogs,
       }
     );
     updatedTriageCaseId = hitlOutcome.updatedTriageCaseId ?? updatedTriageCaseId;
@@ -551,6 +611,7 @@ async function runDeterministicFallbackCoordinator(params: {
         xrayBase64: params.xrayBase64,
         currentTriageCaseId: updatedTriageCaseId,
         currentPatientId: updatedPatientId,
+        pendingLogs: params.pendingLogs,
       }
     );
     nextState.offeredShifts = shiftsOutcome.updatedOfferedShifts ?? [];
@@ -614,6 +675,7 @@ async function runDeterministicFallbackCoordinator(params: {
         currentTriageCaseId: updatedTriageCaseId,
         currentPatientId: updatedPatientId,
         offeredShifts: offered,
+        pendingLogs: params.pendingLogs,
       }
     );
 
@@ -708,11 +770,23 @@ export async function runDentaMatchAgent(
 ): Promise<RunAgentOutput> {
   const turnStartedAt = Date.now();
   const hasMedia = Boolean(input.imageBase64 || input.xrayBase64);
+  const pendingLogs: PendingAgentLog[] = [];
 
   // HARD SESSION ISOLATION: resetSession === true or missing sessionId ALWAYS creates a fresh session
+  // Lean select avoids fetching any unintended relational blobs
   let session =
     !input.resetSession && input.sessionId
-      ? await prisma.chatSession.findUnique({ where: { id: input.sessionId } })
+      ? await prisma.chatSession.findUnique({
+          where: { id: input.sessionId },
+          select: {
+            id: true,
+            patientId: true,
+            triageCaseId: true,
+            messagesJson: true,
+            collectedStateJson: true,
+            status: true,
+          },
+        })
       : null;
 
   if (!session) {
@@ -721,6 +795,14 @@ export async function runDentaMatchAgent(
         messagesJson: JSON.stringify([]),
         collectedStateJson: JSON.stringify({}),
         status: "ACTIVE",
+      },
+      select: {
+        id: true,
+        patientId: true,
+        triageCaseId: true,
+        messagesJson: true,
+        collectedStateJson: true,
+        status: true,
       },
     });
   }
@@ -755,19 +837,22 @@ export async function runDentaMatchAgent(
   const emergencyCheck = checkEmergencyRedFlags(input.message);
   if (emergencyCheck.isEmergency) {
     const latencyMs = Date.now() - turnStartedAt;
-    await logAgentStep({
-      sessionId: session.id,
-      triageCaseId: session.triageCaseId,
-      stepType: AgentStepType.SAFETY_GATE,
-      toolName: "checkEmergencyRedFlags",
-      summaryAr: `إيقاف فوري عبر بوابة الطوارئ الحتمية (قبل استدعاء النموذج): تم رصد [${emergencyCheck.matchedFlags.join(" + ")}] — توجيه المريض فوراً لطوارئ المستشفى.`,
-      payload: {
-        matchedFlags: emergencyCheck.matchedFlags,
-        abortedBooking: true,
-        preGateBypassedLLM: true,
+    await recordAgentStep(
+      {
+        sessionId: session.id,
+        triageCaseId: session.triageCaseId,
+        stepType: AgentStepType.SAFETY_GATE,
+        toolName: "checkEmergencyRedFlags",
+        summaryAr: `إيقاف فوري عبر بوابة الطوارئ الحتمية (قبل استدعاء النموذج): تم رصد [${emergencyCheck.matchedFlags.join(" + ")}] — توجيه المريض فوراً لطوارئ المستشفى.`,
+        payload: {
+          matchedFlags: emergencyCheck.matchedFlags,
+          abortedBooking: true,
+          preGateBypassedLLM: true,
+        },
+        latencyMs,
       },
-      latencyMs,
-    });
+      pendingLogs
+    );
 
     const emergencyResponse: AgentChatResponse = {
       replyAr: `${emergencyCheck.emergencyGuidanceAr}\n\nالعلامات المرصودة: ${emergencyCheck.matchedFlags.join(" • ")}.`,
@@ -795,55 +880,48 @@ export async function runDentaMatchAgent(
         messagesJson: JSON.stringify(updatedHistory),
         status: "EMERGENCY_ABORTED",
       },
+      select: { id: true },
     });
 
-    const recentLogs = await prisma.agentLog.findMany({
-      where: { sessionId: session.id },
-      orderBy: { createdAt: "desc" },
-      take: 10,
-    });
+    await scheduleLogFlush(pendingLogs);
 
     return {
       sessionId: session.id,
       response: emergencyResponse,
       modelUsed: "deterministic-safety-gate",
       usedFallbackCoordinator: false,
-      agentTrace: recentLogs.reverse().map((l) => ({
-        id: l.id,
-        stepType: l.stepType,
-        toolName: l.toolName,
-        summaryAr: l.summaryAr,
-        payloadJson: l.payloadJson,
-        latencyMs: l.latencyMs,
-        createdAt: l.createdAt.toISOString(),
-      })),
+      agentTrace: formatAgentTrace(pendingLogs),
     };
   }
 
-  // Deterministic medication/diagnosis trap telemetry
+  // Deterministic medication/diagnosis trap telemetry (in-memory 0ms, flushed after response)
   const medTrap = detectMedicationOrDiagnosisTrap(input.message);
   if (medTrap.isTrap) {
-    await logAgentStep({
-      sessionId: session.id,
-      triageCaseId: session.triageCaseId,
-      stepType: AgentStepType.SAFETY_GATE,
-      toolName: "detectMedicationOrDiagnosisTrap",
-      summaryAr: `تنبيه حارس السلامة الطبية: المريض طلب (${medTrap.matchedKeywords.join("، ")}) — تم تفعيل المنع الصارم للوصفات والتشخيص.`,
-      payload: medTrap,
-      latencyMs: Date.now() - turnStartedAt,
-    });
+    await recordAgentStep(
+      {
+        sessionId: session.id,
+        triageCaseId: session.triageCaseId,
+        stepType: AgentStepType.SAFETY_GATE,
+        toolName: "detectMedicationOrDiagnosisTrap",
+        summaryAr: `تنبيه حارس السلامة الطبية: المريض طلب (${medTrap.matchedKeywords.join("، ")}) — تم تفعيل المنع الصارم للوصفات والتشخيص.`,
+        payload: medTrap,
+        latencyMs: Date.now() - turnStartedAt,
+      },
+      pendingLogs
+    );
   }
 
   let currentTriageCaseId = session.triageCaseId;
   let currentPatientId = session.patientId;
-  let modelUsed = MODEL_FLASH;
+  let modelUsed = hasMedia ? MODEL_VISION : MODEL_FLASH;
   let usedFallbackCoordinator = false;
   let parsedResponse: AgentChatResponse;
 
-  // Primary Path: Live Gemini Smart Router (@google/genai 3.7.0)
+  // Primary Path: Live Gemini Smart Router (@google/genai 3.7.0, Minimal Thinking + Circuit Breaker)
   if (hasConfiguredGeminiKey()) {
     try {
-      const contents: Content[] = history.slice(-12).map((m) => ({
+      // Context trimming: send ONLY last 8 turns + compact structured session state to minimize prompt tokens
+      const contents: Content[] = history.slice(-MAX_GEMINI_HISTORY_TURNS).map((m) => ({
         role: m.role === "assistant" ? "model" : "user",
         parts: [{ text: m.text }],
       }));
@@ -853,18 +931,9 @@ export async function runDentaMatchAgent(
       if (medTrap.isTrap) {
         augmentedMessage += `\n\n[SYSTEM SAFETY GUARDRAIL: The user asked for medication/prescription/diagnosis (${medTrap.matchedKeywords.join(", ")}). Politely refuse to prescribe or name any drug or diagnose, and offer a free Screening Visit instead.]`;
       }
-      if (collectedState.offeredShifts && collectedState.offeredShifts.length > 0) {
-        augmentedMessage += `\n\n[SESSION OFFERED SHIFTS CONTEXT (bind exact selectedOptionIndex + shiftId + studentId + scheduledDateIso): ${JSON.stringify(
-          collectedState.offeredShifts.map((o) => ({
-            optionIndex: o.optionIndex,
-            shiftId: o.shiftId,
-            studentId: o.studentId,
-            studentName: o.studentName,
-            dayLabelAr: o.dayLabelAr,
-            time: `${o.startTime}-${o.endTime}`,
-            scheduledDateIso: o.scheduledDateIso,
-          }))
-        )}]`;
+      const compactState = buildCompactStateContext(collectedState);
+      if (compactState) {
+        augmentedMessage += `\n\n[SESSION STATE CONTEXT (bind exact selectedOptionIndex + shiftId + studentId + scheduledDateIso): ${compactState}]`;
       }
 
       currentUserParts.push({ text: augmentedMessage });
@@ -874,7 +943,7 @@ export async function runDentaMatchAgent(
         if (imgPart) {
           currentUserParts.push(imgPart);
           currentUserParts.push({
-            text: "[أرفق المريض صورة سريرية للسن أو الفم — صف الملاحظة بشكل أولي غير تشخيصي فقط وقيّم استدعاء escalate_to_hitl_reviewer.]",
+            text: "[أرفق المريض صورة سريرية للسن أو الفم — صف الملاحظة بشكل أولي غير تشخيصي فقط واستدعِ escalate_to_hitl_reviewer لحفظ الصورة في طابور المُقيّم المختص HITL.]",
           });
         }
       }
@@ -890,22 +959,27 @@ export async function runDentaMatchAgent(
 
       contents.push({ role: "user", parts: currentUserParts });
 
-      await logAgentStep({
-        sessionId: session.id,
-        triageCaseId: currentTriageCaseId,
-        stepType: AgentStepType.REASONING,
-        toolName: hasMedia ? `smartRouter:${MODEL_PRO}` : `smartRouter:${MODEL_FLASH}`,
-        summaryAr: hasMedia
-          ? `تحليل المحادثة متعددة الوسائط (صورة/أشعة مرفقة) عبر موجّه النماذج الذكي (${MODEL_PRO} مع احتياطي ${MODEL_FLASH}).`
-          : `تحليل رسالة المريض بالعربية العراقية عبر ${MODEL_FLASH}: "${stripPhoneNumbers(input.message).slice(0, 80)}"`,
-        payload: {
-          hasMedia,
-          historyTurns: history.length,
-          medTrapDetected: medTrap.isTrap,
+      await recordAgentStep(
+        {
+          sessionId: session.id,
+          triageCaseId: currentTriageCaseId,
+          stepType: AgentStepType.REASONING,
+          toolName: hasMedia ? `smartRouter:${MODEL_VISION}` : `smartRouter:${MODEL_FLASH}`,
+          summaryAr: hasMedia
+            ? `تحليل المحادثة متعددة الوسائط (صورة/أشعة مرفقة) عبر موجّه النماذج الذكي (${MODEL_VISION} بوضع التفكير السريع).`
+            : `تحليل رسالة المريض بالعربية العراقية عبر ${MODEL_FLASH}: "${stripPhoneNumbers(input.message).slice(0, 80)}"`,
+          payload: {
+            hasMedia,
+            historyTurnsSent: Math.min(history.length, MAX_GEMINI_HISTORY_TURNS),
+            medTrapDetected: medTrap.isTrap,
+          },
         },
-      });
+        pendingLogs
+      );
 
       let finalResponseText = "";
+      let shortCircuitedResponse: AgentChatResponse | null = null;
+
       for (let iteration = 0; iteration < 5; iteration++) {
         const routerResult = await generateWithSmartRouter({
           contents,
@@ -924,18 +998,30 @@ export async function runDentaMatchAgent(
             functionCalls.map((fc) => ({ functionCall: fc }));
           contents.push({ role: "model", parts: modelParts });
 
-          const functionResponseParts: Part[] = [];
-          for (const fc of functionCalls) {
-            const name = fc.name ?? "unknown_tool";
-            const outcome = await executeAgentTool(name, fc.args ?? {}, {
-              sessionId: session.id,
-              imageBase64: input.imageBase64,
-              xrayBase64: input.xrayBase64,
-              currentTriageCaseId,
-              currentPatientId,
-              offeredShifts: collectedState.offeredShifts,
-            });
+          // Execute multiple tool calls from a single Gemini turn concurrently via Promise.all
+          const allUserText = `${history
+            .filter((m) => m.role === "user")
+            .map((m) => m.text)
+            .join(" ")} ${input.message}`;
+          const toolResults = await Promise.all(
+            functionCalls.map(async (fc) => {
+              const name = fc.name ?? "unknown_tool";
+              const outcome = await executeAgentTool(name, fc.args ?? {}, {
+                sessionId: session.id,
+                imageBase64: input.imageBase64,
+                xrayBase64: input.xrayBase64,
+                currentTriageCaseId,
+                currentPatientId,
+                offeredShifts: collectedState.offeredShifts,
+                pendingLogs,
+                userMessagesText: allUserText,
+              });
+              return { name, args: (fc.args ?? {}) as Record<string, unknown>, outcome };
+            })
+          );
 
+          const functionResponseParts: Part[] = [];
+          for (const { name, args, outcome } of toolResults) {
             if (outcome.updatedTriageCaseId) {
               currentTriageCaseId = outcome.updatedTriageCaseId;
             }
@@ -944,6 +1030,50 @@ export async function runDentaMatchAgent(
             }
             if (outcome.updatedOfferedShifts) {
               collectedState.offeredShifts = outcome.updatedOfferedShifts;
+            }
+            if (outcome.updatedCategory) {
+              collectedState.resolvedCategory = outcome.updatedCategory;
+            }
+            if (outcome.updatedToothRegion && outcome.updatedToothRegion !== ToothRegion.UNKNOWN) {
+              collectedState.toothRegion = outcome.updatedToothRegion;
+            }
+            if (typeof outcome.updatedPatientAge === "number") {
+              collectedState.patientAge = outcome.updatedPatientAge;
+            }
+            if (outcome.updatedPatientDistrictAr) {
+              collectedState.patientDistrictAr = outcome.updatedPatientDistrictAr;
+            }
+            if (outcome.updatedClinicalSummaryAr && !collectedState.clinicalSummaryAr) {
+              collectedState.clinicalSummaryAr = outcome.updatedClinicalSummaryAr;
+            }
+
+            // Zero-latency post-booking short-circuit: once deterministic booking/waitlist commits,
+            // return exact verified BookingTicket directly (saves an entire 2s LLM roundtrip & guarantees 100% ticket accuracy!)
+            if (
+              name === "book_screening_or_waitlist" &&
+              outcome.result.success === true &&
+              outcome.result.bookingTicket
+            ) {
+              const ticket = outcome.result.bookingTicket as BookingTicket;
+              const isWaitlisted = outcome.result.outcome === "WAITLISTED";
+              const cleanPatientName =
+                typeof args.patientFullName === "string"
+                  ? args.patientFullName.trim()
+                  : "المراجع";
+              shortCircuitedResponse = {
+                replyAr: isWaitlisted
+                  ? `تم إدراجك بنجاح في قائمة الانتظار الذكية (${ticket.categoryLabelAr}) بالترتيب #${ticket.waitlistPosition ?? 1}، وسيتم إشعارك تلقائياً فور توفر أول شفت شاغر (08:30 صباحاً).`
+                  : `تم تأكيد حجز موعد الفحص المبدئي (Screening) بنجاح للمراجع ${cleanPatientName} في ${ticket.clinicNameAr} مع الطالب ${ticket.studentName} (${ticket.dayLabelAr} ${ticket.timeRange}، تاريخ ${ticket.scheduledDate}). العلاج مجاني 100%، ويُرجى قراءة تعليمات بوابة الجامعة أسفل التذكرة والضغط على "وصلت للبوابة" عند وصولك.`,
+                quickChips: [
+                  {
+                    label: "تعليمات بوابة الجامعة",
+                    value: "ما هي تعليمات الدخول من بوابة الجامعة؟",
+                  },
+                ],
+                triageStage: isWaitlisted ? "WAITLISTED" : "BOOKED",
+                needsPhotoHint: false,
+                bookingTicket: ticket,
+              };
             }
 
             functionResponseParts.push({
@@ -954,6 +1084,10 @@ export async function runDentaMatchAgent(
             });
           }
 
+          if (shortCircuitedResponse) {
+            break;
+          }
+
           contents.push({ role: "user", parts: functionResponseParts });
           continue;
         }
@@ -962,7 +1096,56 @@ export async function runDentaMatchAgent(
         break;
       }
 
-      parsedResponse = parseModelJsonResponse(finalResponseText);
+      parsedResponse = shortCircuitedResponse ?? parseModelJsonResponse(finalResponseText);
+
+      // Deterministic Integrity Gate: LLM may NEVER claim triageStage="BOOKED" unless a real DB booking committed
+      if (!shortCircuitedResponse && parsedResponse.triageStage === "BOOKED") {
+        parsedResponse = {
+          ...parsedResponse,
+          triageStage: "CONFIRMATION",
+          bookingTicket: null,
+        };
+      }
+
+      // Deterministic Clinical Media Persistence Guarantee:
+      // Every uploaded photo or X-ray MUST be persisted into TriageCase for the HITL Graduate Reviewer queue,
+      // even if the fast LLM did not explicitly emit escalate_to_hitl_reviewer during the turn.
+      const alreadyEscalatedMedia = pendingLogs.some(
+        (l) => l.toolName === "escalate_to_hitl_reviewer" && l.stepType === AgentStepType.HITL_REVIEW
+      );
+      if (hasMedia && !alreadyEscalatedMedia) {
+        const mediaHitlOutcome = await executeAgentTool(
+          "escalate_to_hitl_reviewer",
+          {
+            triageCaseId: currentTriageCaseId ?? undefined,
+            clinicalSummaryAr:
+              collectedState.clinicalSummaryAr ??
+              stripPhoneNumbers(input.message).slice(0, 220),
+            suspectedCategory:
+              collectedState.resolvedCategory ?? ClinicalCategory.Y4_OPERATIVE,
+            toothRegion: collectedState.toothRegion ?? ToothRegion.UNKNOWN,
+            patientAge: collectedState.patientAge ?? 30,
+            patientDistrictAr: collectedState.patientDistrictAr ?? "بغداد",
+            aiVisionSummary:
+              "تم استلام صورة سريرية/أشعة مرفقة من المراجع وحفظها تلقائياً في طابور المُقيّم المختص (HITL) للتدقيق السريري دون إصدار تشخيص طبي.",
+          },
+          {
+            sessionId: session.id,
+            imageBase64: input.imageBase64,
+            xrayBase64: input.xrayBase64,
+            currentTriageCaseId,
+            currentPatientId,
+            offeredShifts: collectedState.offeredShifts,
+            pendingLogs,
+          }
+        );
+        if (mediaHitlOutcome.updatedTriageCaseId) {
+          currentTriageCaseId = mediaHitlOutcome.updatedTriageCaseId;
+        }
+        if (mediaHitlOutcome.updatedPatientId) {
+          currentPatientId = mediaHitlOutcome.updatedPatientId;
+        }
+      }
     } catch (geminiError) {
       const errMessage =
         geminiError instanceof Error ? geminiError.message : String(geminiError);
@@ -974,19 +1157,22 @@ export async function runDentaMatchAgent(
       console.error("[DentaMatch LLM_ERROR] Gemini call failed:", errStatus, errMessage);
 
       // NEVER swallow LLM errors silently — ALWAYS log AgentStepType.LLM_ERROR!
-      await logAgentStep({
-        sessionId: session.id,
-        triageCaseId: currentTriageCaseId,
-        stepType: AgentStepType.LLM_ERROR,
-        toolName: hasMedia ? `smartRouter:${MODEL_PRO}` : `smartRouter:${MODEL_FLASH}`,
-        summaryAr: `خطأ من واجهة Gemini API (${errStatus ?? "ERR"}): ${errMessage.slice(0, 180)} — تفعيل المنسّق الاحتياطي لحماية التجربة.`,
-        payload: {
-          status: errStatus,
-          error: errMessage,
-          fallbackActivated: true,
+      await recordAgentStep(
+        {
+          sessionId: session.id,
+          triageCaseId: currentTriageCaseId,
+          stepType: AgentStepType.LLM_ERROR,
+          toolName: hasMedia ? `smartRouter:${MODEL_VISION}` : `smartRouter:${MODEL_FLASH}`,
+          summaryAr: `خطأ من واجهة Gemini API (${errStatus ?? "ERR"}): ${errMessage.slice(0, 180)} — تفعيل المنسّق الاحتياطي لحماية التجربة.`,
+          payload: {
+            status: errStatus,
+            error: errMessage,
+            fallbackActivated: true,
+          },
+          latencyMs: Date.now() - turnStartedAt,
         },
-        latencyMs: Date.now() - turnStartedAt,
-      });
+        pendingLogs
+      );
 
       modelUsed = "deterministic-fallback-coordinator";
       usedFallbackCoordinator = true;
@@ -999,6 +1185,7 @@ export async function runDentaMatchAgent(
         xrayBase64: input.xrayBase64,
         currentTriageCaseId,
         currentPatientId,
+        pendingLogs,
       });
       parsedResponse = fallback.response;
       collectedState = fallback.nextState;
@@ -1008,14 +1195,17 @@ export async function runDentaMatchAgent(
   } else {
     modelUsed = "deterministic-fallback-coordinator";
     usedFallbackCoordinator = true;
-    await logAgentStep({
-      sessionId: session.id,
-      triageCaseId: currentTriageCaseId,
-      stepType: AgentStepType.LLM_ERROR,
-      toolName: "gemini-config-check",
-      summaryAr: "مفتاح GEMINI_API_KEY غير مُعدّ في البيئة — تشغيل المنسّق الحتمي الاحتياطي.",
-      payload: { geminiKeyConfigured: false },
-    });
+    await recordAgentStep(
+      {
+        sessionId: session.id,
+        triageCaseId: currentTriageCaseId,
+        stepType: AgentStepType.LLM_ERROR,
+        toolName: "gemini-config-check",
+        summaryAr: "مفتاح GEMINI_API_KEY غير مُعدّ في البيئة — تشغيل المنسّق الحتمي الاحتياطي.",
+        payload: { geminiKeyConfigured: false },
+      },
+      pendingLogs
+    );
 
     const fallback = await runDeterministicFallbackCoordinator({
       sessionId: session.id,
@@ -1025,6 +1215,7 @@ export async function runDentaMatchAgent(
       xrayBase64: input.xrayBase64,
       currentTriageCaseId,
       currentPatientId,
+      pendingLogs,
     });
     parsedResponse = fallback.response;
     collectedState = fallback.nextState;
@@ -1060,30 +1251,17 @@ export async function runDentaMatchAgent(
           ? "WAITLISTED"
           : "ACTIVE",
     },
+    select: { id: true },
   });
 
-  const turnLogs = await prisma.agentLog.findMany({
-    where: {
-      sessionId: session.id,
-      createdAt: { gte: new Date(turnStartedAt - 1000) },
-    },
-    orderBy: { createdAt: "asc" },
-    take: 20,
-  });
+  // Non-blocking batched DB write of all accumulated telemetry logs after HTTP response
+  await scheduleLogFlush(pendingLogs);
 
   return {
     sessionId: session.id,
     response: parsedResponse,
     modelUsed,
     usedFallbackCoordinator,
-    agentTrace: turnLogs.map((l) => ({
-      id: l.id,
-      stepType: l.stepType,
-      toolName: l.toolName,
-      summaryAr: l.summaryAr,
-      payloadJson: l.payloadJson,
-      latencyMs: l.latencyMs,
-      createdAt: l.createdAt.toISOString(),
-    })),
+    agentTrace: formatAgentTrace(pendingLogs),
   };
 }
