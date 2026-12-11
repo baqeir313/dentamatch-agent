@@ -17,6 +17,7 @@ import {
   BAGHDAD_FREE_POLICY_AR,
   DEFAULT_GATE_PROTOCOL_AR,
 } from "@/lib/clinicalLabels";
+import { formatSessionsAr } from "@/lib/arabicPlural";
 
 export interface BookingTicketData {
   appointmentId?: string;
@@ -53,6 +54,7 @@ export function BookingTicketCard({
   const [gateBusy, setGateBusy] = useState(false);
   const [gateConfirmedMsg, setGateConfirmedMsg] = useState<string | null>(null);
   const [cancelStep, setCancelStep] = useState<"idle" | "confirm" | "busy" | "done">("idle");
+  const [cancelPromoted, setCancelPromoted] = useState<boolean>(false);
   const [cancelResultMsg, setCancelResultMsg] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
 
@@ -94,9 +96,13 @@ export function BookingTicketCard({
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "تعذّر إلغاء الموعد");
       setCancelStep("done");
+      const didPromote = Boolean(data.promoted);
+      setCancelPromoted(didPromote);
+      const promotedName =
+        data.promotedPatientName || data.promotedAppointment?.patientName;
       setCancelResultMsg(
-        data.promoted
-          ? `تم إلغاء الموعد بنجاح وتم تلقائياً تحويل الكرسي لمريض آخر من قائمة الانتظار (${data.promotedAppointment?.patientName}) حتى لا يضيع وقت الطالب!`
+        didPromote
+          ? `تم إلغاء الموعد وترقية مريض بديل تلقائياً (Auto-Backfill) لكرسي الطالب${promotedName ? ` (${promotedName})` : ""}.`
           : "تم إلغاء الموعد وتحرير كرسي الطالب بنجاح."
       );
     } catch (err) {
@@ -133,7 +139,9 @@ export function BookingTicketCard({
           )}
           <span>
             {cancelStep === "done"
-              ? "موعد مُلغى (تم تفعيل Auto-Backfill)"
+              ? cancelPromoted
+                ? "موعد مُلغى — تم تعويض الكرسي تلقائياً (Auto-Backfill)"
+                : "موعد مُلغى — تم تحرير كرسي الطالب"
               : isWaitlist
               ? `تذكرة قائمة الانتظار الذكية — الترتيب #${ticket.waitlistPosition ?? 1}`
               : "تذكرة موعد الفحص المبدئي (Screening Visit)"}
@@ -194,8 +202,7 @@ export function BookingTicketCard({
           <div>
             <div className="text-[11px] text-slate-500">الوقت الثابت والجلسات المتوقعة</div>
             <div className="font-bold tabular-nums">
-              {ticket.timeRange} ({ticket.estimatedSessions}{" "}
-              {ticket.estimatedSessions > 1 ? "جلسات أسبوعية" : "جلسة"})
+              {ticket.timeRange} ({formatSessionsAr(ticket.estimatedSessions)})
             </div>
           </div>
         </div>

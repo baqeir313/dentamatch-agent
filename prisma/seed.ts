@@ -229,32 +229,32 @@ export async function seedDemoDatabase(externalPrisma?: PrismaClient) {
     });
 
     // 4. Bulk Insert Fixed 08:30 Morning Shifts + Same-Day Y4 10:30 Cross-Stage Handoff Shifts
-    await db.studentShift.createMany({
-      data: [
-        { id: "shift-ali-endo", studentId: "student-ali-hassan", category: ClinicalCategory.Y5_OPERATIVE_ENDO, dayOfWeek: 1, dayLabelAr: "الإثنين", startTime: "08:30", endTime: "11:00", maxPatientsPerShift: 2 },
-        { id: "shift-ali-ext", studentId: "student-ali-hassan", category: ClinicalCategory.Y5_EXTRACTION, dayOfWeek: 3, dayLabelAr: "الأربعاء", startTime: "08:30", endTime: "11:00", maxPatientsPerShift: 2 },
-        { id: "shift-noor-oralmed", studentId: "student-noor-alhuda", category: ClinicalCategory.Y5_ORAL_MEDICINE, dayOfWeek: 2, dayLabelAr: "الثلاثاء", startTime: "08:30", endTime: "11:00", maxPatientsPerShift: 3 },
-        { id: "shift-noor-perio", studentId: "student-noor-alhuda", category: ClinicalCategory.Y5_PERIO_DEEP, dayOfWeek: 4, dayLabelAr: "الخميس", startTime: "08:30", endTime: "11:00", maxPatientsPerShift: 2 },
-        { id: "shift-zahraa-pedo", studentId: "student-zahraa-mahdi", category: ClinicalCategory.Y5_PEDO, dayOfWeek: 0, dayLabelAr: "الأحد", startTime: "08:30", endTime: "11:00", maxPatientsPerShift: 2 },
-        { id: "shift-zahraa-prev", studentId: "student-zahraa-mahdi", category: ClinicalCategory.Y5_PREVENTION, dayOfWeek: 2, dayLabelAr: "الثلاثاء", startTime: "08:30", endTime: "11:00", maxPatientsPerShift: 3 },
-        { id: "shift-mustafa-prostho", studentId: "student-mustafa-tariq", category: ClinicalCategory.Y5_PROSTHO_COMPLETE, dayOfWeek: 1, dayLabelAr: "الإثنين", startTime: "08:30", endTime: "11:00", maxPatientsPerShift: 2 },
-        { id: "shift-mustafa-endo", studentId: "student-mustafa-tariq", category: ClinicalCategory.Y5_OPERATIVE_ENDO, dayOfWeek: 3, dayLabelAr: "الأربعاء", startTime: "08:30", endTime: "11:00", maxPatientsPerShift: 2 },
-        { id: "shift-sara-perio", studentId: "student-sara-saad", category: ClinicalCategory.Y5_PERIO_DEEP, dayOfWeek: 0, dayLabelAr: "الأحد", startTime: "08:30", endTime: "11:00", maxPatientsPerShift: 2 },
-        { id: "shift-sara-prev", studentId: "student-sara-saad", category: ClinicalCategory.Y5_PREVENTION, dayOfWeek: 4, dayLabelAr: "الخميس", startTime: "08:30", endTime: "11:00", maxPatientsPerShift: 3 },
-        { id: "shift-hassan-ext", studentId: "student-hassan-falah", category: ClinicalCategory.Y5_EXTRACTION, dayOfWeek: 2, dayLabelAr: "الثلاثاء", startTime: "08:30", endTime: "11:00", maxPatientsPerShift: 3 },
-        { id: "shift-hassan-oralmed", studentId: "student-hassan-falah", category: ClinicalCategory.Y5_ORAL_MEDICINE, dayOfWeek: 3, dayLabelAr: "الأربعاء", startTime: "08:30", endTime: "11:00", maxPatientsPerShift: 2 },
-        { id: "shift-ahmed-op", studentId: "student-ahmed-adel", category: ClinicalCategory.Y4_OPERATIVE, dayOfWeek: 1, dayLabelAr: "الإثنين", startTime: "10:30", endTime: "13:00", maxPatientsPerShift: 3 },
-        { id: "shift-ahmed-ext", studentId: "student-ahmed-adel", category: ClinicalCategory.Y4_EXTRACTION, dayOfWeek: 3, dayLabelAr: "الأربعاء", startTime: "10:30", endTime: "13:00", maxPatientsPerShift: 3 },
-        { id: "shift-maryam-scale", studentId: "student-maryam-qasim", category: ClinicalCategory.Y4_SCALING, dayOfWeek: 0, dayLabelAr: "الأحد", startTime: "08:30", endTime: "11:00", maxPatientsPerShift: 3 },
-        { id: "shift-maryam-partial", studentId: "student-maryam-qasim", category: ClinicalCategory.Y4_PROSTHO_PARTIAL, dayOfWeek: 2, dayLabelAr: "الثلاثاء", startTime: "10:30", endTime: "13:00", maxPatientsPerShift: 2 },
-        { id: "shift-zaid-op", studentId: "student-zaid-nabeel", category: ClinicalCategory.Y4_OPERATIVE, dayOfWeek: 1, dayLabelAr: "الإثنين", startTime: "10:30", endTime: "13:00", maxPatientsPerShift: 3 },
-        { id: "shift-zaid-scale", studentId: "student-zaid-nabeel", category: ClinicalCategory.Y4_SCALING, dayOfWeek: 4, dayLabelAr: "الخميس", startTime: "10:30", endTime: "13:00", maxPatientsPerShift: 3 },
-        { id: "shift-fatima-endo", studentId: "student-fatima-alaa", category: ClinicalCategory.Y5_OPERATIVE_ENDO, dayOfWeek: 2, dayLabelAr: "الثلاثاء", startTime: "08:30", endTime: "11:00", maxPatientsPerShift: 2 },
-        { id: "shift-fatima-pedo", studentId: "student-fatima-alaa", category: ClinicalCategory.Y5_PEDO, dayOfWeek: 4, dayLabelAr: "الخميس", startTime: "08:30", endTime: "11:00", maxPatientsPerShift: 2 },
-        { id: "shift-omar-ext", studentId: "student-omar-walid", category: ClinicalCategory.Y4_EXTRACTION, dayOfWeek: 0, dayLabelAr: "الأحد", startTime: "08:30", endTime: "11:00", maxPatientsPerShift: 2 },
-        { id: "shift-shahad-prostho", studentId: "student-shahad-majid", category: ClinicalCategory.Y5_PROSTHO_COMPLETE, dayOfWeek: 3, dayLabelAr: "الأربعاء", startTime: "08:30", endTime: "11:00", maxPatientsPerShift: 2 },
-      ],
-    });
+    const shiftRecords = [
+      { id: "shift-ali-endo", studentId: "student-ali-hassan", category: ClinicalCategory.Y5_OPERATIVE_ENDO, dayOfWeek: 1, dayLabelAr: "الإثنين", startTime: "08:30", endTime: "11:00", maxPatientsPerShift: 2 },
+      { id: "shift-ali-ext", studentId: "student-ali-hassan", category: ClinicalCategory.Y5_EXTRACTION, dayOfWeek: 3, dayLabelAr: "الأربعاء", startTime: "08:30", endTime: "11:00", maxPatientsPerShift: 2 },
+      { id: "shift-noor-oralmed", studentId: "student-noor-alhuda", category: ClinicalCategory.Y5_ORAL_MEDICINE, dayOfWeek: 2, dayLabelAr: "الثلاثاء", startTime: "08:30", endTime: "11:00", maxPatientsPerShift: 3 },
+      { id: "shift-noor-perio", studentId: "student-noor-alhuda", category: ClinicalCategory.Y5_PERIO_DEEP, dayOfWeek: 4, dayLabelAr: "الخميس", startTime: "08:30", endTime: "11:00", maxPatientsPerShift: 2 },
+      { id: "shift-zahraa-pedo", studentId: "student-zahraa-mahdi", category: ClinicalCategory.Y5_PEDO, dayOfWeek: 0, dayLabelAr: "الأحد", startTime: "08:30", endTime: "11:00", maxPatientsPerShift: 2 },
+      { id: "shift-zahraa-prev", studentId: "student-zahraa-mahdi", category: ClinicalCategory.Y5_PREVENTION, dayOfWeek: 2, dayLabelAr: "الثلاثاء", startTime: "08:30", endTime: "11:00", maxPatientsPerShift: 3 },
+      { id: "shift-mustafa-prostho", studentId: "student-mustafa-tariq", category: ClinicalCategory.Y5_PROSTHO_COMPLETE, dayOfWeek: 1, dayLabelAr: "الإثنين", startTime: "08:30", endTime: "11:00", maxPatientsPerShift: 2 },
+      { id: "shift-mustafa-endo", studentId: "student-mustafa-tariq", category: ClinicalCategory.Y5_OPERATIVE_ENDO, dayOfWeek: 3, dayLabelAr: "الأربعاء", startTime: "08:30", endTime: "11:00", maxPatientsPerShift: 2 },
+      { id: "shift-sara-perio", studentId: "student-sara-saad", category: ClinicalCategory.Y5_PERIO_DEEP, dayOfWeek: 0, dayLabelAr: "الأحد", startTime: "08:30", endTime: "11:00", maxPatientsPerShift: 2 },
+      { id: "shift-sara-prev", studentId: "student-sara-saad", category: ClinicalCategory.Y5_PREVENTION, dayOfWeek: 4, dayLabelAr: "الخميس", startTime: "08:30", endTime: "11:00", maxPatientsPerShift: 3 },
+      { id: "shift-hassan-ext", studentId: "student-hassan-falah", category: ClinicalCategory.Y5_EXTRACTION, dayOfWeek: 2, dayLabelAr: "الثلاثاء", startTime: "08:30", endTime: "11:00", maxPatientsPerShift: 3 },
+      { id: "shift-hassan-oralmed", studentId: "student-hassan-falah", category: ClinicalCategory.Y5_ORAL_MEDICINE, dayOfWeek: 3, dayLabelAr: "الأربعاء", startTime: "08:30", endTime: "11:00", maxPatientsPerShift: 2 },
+      { id: "shift-ahmed-op", studentId: "student-ahmed-adel", category: ClinicalCategory.Y4_OPERATIVE, dayOfWeek: 1, dayLabelAr: "الإثنين", startTime: "10:30", endTime: "13:00", maxPatientsPerShift: 3 },
+      { id: "shift-ahmed-ext", studentId: "student-ahmed-adel", category: ClinicalCategory.Y4_EXTRACTION, dayOfWeek: 3, dayLabelAr: "الأربعاء", startTime: "10:30", endTime: "13:00", maxPatientsPerShift: 3 },
+      { id: "shift-maryam-scale", studentId: "student-maryam-qasim", category: ClinicalCategory.Y4_SCALING, dayOfWeek: 0, dayLabelAr: "الأحد", startTime: "08:30", endTime: "11:00", maxPatientsPerShift: 3 },
+      { id: "shift-maryam-partial", studentId: "student-maryam-qasim", category: ClinicalCategory.Y4_PROSTHO_PARTIAL, dayOfWeek: 2, dayLabelAr: "الثلاثاء", startTime: "10:30", endTime: "13:00", maxPatientsPerShift: 2 },
+      { id: "shift-zaid-op", studentId: "student-zaid-nabeel", category: ClinicalCategory.Y4_OPERATIVE, dayOfWeek: 1, dayLabelAr: "الإثنين", startTime: "10:30", endTime: "13:00", maxPatientsPerShift: 3 },
+      { id: "shift-zaid-scale", studentId: "student-zaid-nabeel", category: ClinicalCategory.Y4_SCALING, dayOfWeek: 4, dayLabelAr: "الخميس", startTime: "10:30", endTime: "13:00", maxPatientsPerShift: 3 },
+      { id: "shift-fatima-endo", studentId: "student-fatima-alaa", category: ClinicalCategory.Y5_OPERATIVE_ENDO, dayOfWeek: 2, dayLabelAr: "الثلاثاء", startTime: "08:30", endTime: "11:00", maxPatientsPerShift: 2 },
+      { id: "shift-fatima-pedo", studentId: "student-fatima-alaa", category: ClinicalCategory.Y5_PEDO, dayOfWeek: 4, dayLabelAr: "الخميس", startTime: "08:30", endTime: "11:00", maxPatientsPerShift: 2 },
+      { id: "shift-omar-ext", studentId: "student-omar-walid", category: ClinicalCategory.Y4_EXTRACTION, dayOfWeek: 0, dayLabelAr: "الأحد", startTime: "08:30", endTime: "11:00", maxPatientsPerShift: 2 },
+      { id: "shift-shahad-prostho", studentId: "student-shahad-majid", category: ClinicalCategory.Y5_PROSTHO_COMPLETE, dayOfWeek: 3, dayLabelAr: "الأربعاء", startTime: "08:30", endTime: "11:00", maxPatientsPerShift: 2 },
+    ];
+    await db.studentShift.createMany({ data: shiftRecords });
+    const shiftDayMap = new Map(shiftRecords.map((s) => [s.id, s.dayOfWeek]));
 
     // 5. Bulk Insert Graduation Requirements
     await db.studentRequirement.createMany({
@@ -284,7 +284,8 @@ export async function seedDemoDatabase(externalPrisma?: PrismaClient) {
       ],
     });
 
-    // 6. Bulk Insert 9 Realistic Iraqi Patients (6 External + 3 On-Campus Standby — NO university staff)
+    // 6. Bulk Insert 13 Realistic Iraqi Patients (7 External + 6 Clinic-Scoped On-Campus Standby — ZERO university staff)
+    // Campus Standby Distribution: Baghdad (باب المعظم) = 3, Mustansiriyah (القادسية) = 2, Al-Farahidi (الجادرية) = 1
     await db.patient.createMany({
       data: [
         { id: "patient-haider", fullName: "حيدر جاسم الشمري", phone: "07801112201", age: 29, districtAr: "باب المعظم", chronicConditions: "[]", reliabilityScore: 85, completedVisits: 1, cancelledCount: 1, noShowCount: 0, isMultiClinic: true, additionalNeedsAr: "يحتاج أيضاً تنظيف لثة بالمرحلة الرابعة" },
@@ -293,9 +294,16 @@ export async function seedDemoDatabase(externalPrisma?: PrismaClient) {
         { id: "patient-layla", fullName: "ليلى محمد البدري", phone: "07801112204", age: 58, districtAr: "المنصور", chronicConditions: '["diabetes"]', reliabilityScore: 95, completedVisits: 2, cancelledCount: 0, noShowCount: 0 },
         { id: "patient-yousif", fullName: "يوسف علاء الكناني", phone: "07801112205", age: 41, districtAr: "زيونة", chronicConditions: "[]", reliabilityScore: 60, completedVisits: 0, cancelledCount: 2, noShowCount: 1 },
         { id: "patient-nadia", fullName: "نادية حسين الوائلي", phone: "07801112206", age: 31, districtAr: "9 نيسان", chronicConditions: "[]", reliabilityScore: 100, completedVisits: 2, cancelledCount: 0, noShowCount: 0 },
+        { id: "patient-zainab-oralmed", fullName: "زينب فاضل الجبوري", phone: "07801112207", age: 36, districtAr: "باب المعظم", chronicConditions: "[]", reliabilityScore: 96, completedVisits: 2, cancelledCount: 0, noShowCount: 0 },
+        // Baghdad On-Campus Standby (3)
         { id: "patient-campus-bilal", fullName: "بلال مهند العزاوي", phone: "07705551101", age: 21, districtAr: "باب المعظم", chronicConditions: "[]", reliabilityScore: 98, completedVisits: 2, cancelledCount: 0, noShowCount: 0 },
         { id: "patient-campus-tabarak", fullName: "تبارك رسول الحسيني", phone: "07705551102", age: 20, districtAr: "باب المعظم", chronicConditions: "[]", reliabilityScore: 95, completedVisits: 1, cancelledCount: 0, noShowCount: 0 },
+        { id: "patient-campus-saif", fullName: "سيف علاء الجنابي", phone: "07705551104", age: 22, districtAr: "باب المعظم", chronicConditions: "[]", reliabilityScore: 94, completedVisits: 1, cancelledCount: 0, noShowCount: 0 },
+        // Mustansiriyah On-Campus Standby (2)
         { id: "patient-campus-ammar", fullName: "عمار صلاح السعدي", phone: "07705551103", age: 27, districtAr: "القادسية", chronicConditions: "[]", reliabilityScore: 92, completedVisits: 1, cancelledCount: 0, noShowCount: 0 },
+        { id: "patient-campus-raghad", fullName: "رغد حيدر الكاظمي", phone: "07705551105", age: 21, districtAr: "القادسية", chronicConditions: "[]", reliabilityScore: 95, completedVisits: 1, cancelledCount: 0, noShowCount: 0 },
+        // Al-Farahidi On-Campus Standby (1)
+        { id: "patient-campus-hussein", fullName: "حسين علي الزبيدي", phone: "07705551106", age: 22, districtAr: "الجادرية", chronicConditions: "[]", reliabilityScore: 93, completedVisits: 1, cancelledCount: 0, noShowCount: 0 },
       ],
     });
 
@@ -309,36 +317,47 @@ export async function seedDemoDatabase(externalPrisma?: PrismaClient) {
         { id: "case-waitlist-endo-1", patientId: "patient-suad", rawComplaint: "سن أمامي علوي بيه تسوس عميق ووجع متقطع.", clinicalSummaryAr: "تسوس عميق بسن أمامي علوي مع ألم متقطع — أشعة جاهزة والتزام بـ 4 جلسات.", suspectedCategory: ClinicalCategory.Y5_OPERATIVE_ENDO, toothRegion: ToothRegion.ANTERIOR, aiVisionSummary: "مرشحة بقوة لعيادة المعالجة وحشوة الجذر الأمامي.", eligibility: ClinicalEligibility.PENDING_SCREENING, estimatedSessions: 4, multiSessionCommitted: true },
         { id: "case-waitlist-endo-2", patientId: "patient-karim", rawComplaint: "كسر قديم في سن أمامي مع ألم.", clinicalSummaryAr: "كسر قديم في سن أمامي مع ألم — مرشح لتقييم حشوة جذر أمامي.", suspectedCategory: ClinicalCategory.Y5_OPERATIVE_ENDO, toothRegion: ToothRegion.ANTERIOR, eligibility: ClinicalEligibility.PENDING_SCREENING, estimatedSessions: 3, multiSessionCommitted: true },
         { id: "case-waitlist-perio", patientId: "patient-yousif", rawComplaint: "تكلسات كثيرة وتراجع باللثة.", clinicalSummaryAr: "تكلسات شديدة وتراجع لثة مزمن — مرشح لتنظيف عميق متعدد الجلسات.", suspectedCategory: ClinicalCategory.Y5_PERIO_DEEP, toothRegion: ToothRegion.FULL_ARCH, eligibility: ClinicalEligibility.PENDING_SCREENING, estimatedSessions: 3, multiSessionCommitted: true },
+        { id: "case-waitlist-oralmed-ext", patientId: "patient-zainab-oralmed", rawComplaint: "تقرح متكرر بباطن الخد مع ألم خفيف بمفصل الفك.", clinicalSummaryAr: "تقرح فموي متكرر وألم مفصل الفك (TMJ) — مرشحة للفحص المبدئي في عيادة طب الفم.", suspectedCategory: ClinicalCategory.Y5_ORAL_MEDICINE, toothRegion: ToothRegion.ORAL_MUCOSA, eligibility: ClinicalEligibility.PENDING_SCREENING, estimatedSessions: 1, multiSessionCommitted: true },
         { id: "case-campus-standby-endo", patientId: "patient-campus-bilal", rawComplaint: "ألم بسن أمامي علوي — طالب كلية الصيدلة داخل المجمع الطبي.", clinicalSummaryAr: "ألم بسن أمامي علوي — احتياط داخل المجمع الجامعي (وصول خلال 5 دقائق).", suspectedCategory: ClinicalCategory.Y5_OPERATIVE_ENDO, toothRegion: ToothRegion.ANTERIOR, eligibility: ClinicalEligibility.PENDING_SCREENING, estimatedSessions: 4, multiSessionCommitted: true },
         { id: "case-campus-standby-op", patientId: "patient-campus-tabarak", rawComplaint: "تسوس بسيط بسن جانبي — طالبة كلية الطب داخل المجمع الطبي.", clinicalSummaryAr: "تسوس بسيط بسن جانبي — احتياط داخل المجمع الطبي (وصول خلال 5 دقائق).", suspectedCategory: ClinicalCategory.Y4_OPERATIVE, toothRegion: ToothRegion.POSTERIOR, eligibility: ClinicalEligibility.PENDING_SCREENING, estimatedSessions: 1, multiSessionCommitted: true },
-        { id: "case-campus-standby-perio", patientId: "patient-campus-ammar", rawComplaint: "تكلسات لثوية متقدمة — مقيم محيط الجامعة.", clinicalSummaryAr: "تكلسات لثوية متقدمة — مقيم بمحيط الجامعة (وصول خلال 8 دقائق).", suspectedCategory: ClinicalCategory.Y5_PERIO_DEEP, toothRegion: ToothRegion.FULL_ARCH, eligibility: ClinicalEligibility.PENDING_SCREENING, estimatedSessions: 3, multiSessionCommitted: true },
+        { id: "case-campus-standby-oralmed", patientId: "patient-campus-saif", rawComplaint: "ألم وطقطقة بمفصل الفك (TMJ) — طالب كلية التمريض داخل المجمع الطبي.", clinicalSummaryAr: "ألم بمفصل الفك (TMJ) — احتياط داخل المجمع الطبي جامعة بغداد (وصول 6 دقائق).", suspectedCategory: ClinicalCategory.Y5_ORAL_MEDICINE, toothRegion: ToothRegion.ORAL_MUCOSA, eligibility: ClinicalEligibility.PENDING_SCREENING, estimatedSessions: 1, multiSessionCommitted: true },
+        { id: "case-campus-standby-perio", patientId: "patient-campus-ammar", rawComplaint: "تكلسات لثوية متقدمة — مقيم محيط الجامعة المستنصرية.", clinicalSummaryAr: "تكلسات لثوية متقدمة — مقيم بمحيط الجامعة المستنصرية (وصول خلال 8 دقائق).", suspectedCategory: ClinicalCategory.Y5_PERIO_DEEP, toothRegion: ToothRegion.FULL_ARCH, eligibility: ClinicalEligibility.PENDING_SCREENING, estimatedSessions: 3, multiSessionCommitted: true },
+        { id: "case-campus-standby-prostho", patientId: "patient-campus-raghad", rawComplaint: "فحص مبدئي لحالة تعويض أسنان — طالبة كلية الطب المستنصرية.", clinicalSummaryAr: "احتياط داخل حرم الجامعة المستنصرية — القادسية (وصول 5 دقائق).", suspectedCategory: ClinicalCategory.Y5_PROSTHO_COMPLETE, toothRegion: ToothRegion.FULL_ARCH, eligibility: ClinicalEligibility.PENDING_SCREENING, estimatedSessions: 6, multiSessionCommitted: true },
+        { id: "case-campus-standby-ext", patientId: "patient-campus-hussein", rawComplaint: "سن متهالك يحتاج تقييم قلع — طالب كلية الهندسة جامعة الفراهيدي.", clinicalSummaryAr: "احتياط داخل حرم جامعة الفراهيدي — الجادرية (وصول 5 دقائق).", suspectedCategory: ClinicalCategory.Y5_EXTRACTION, toothRegion: ToothRegion.POSTERIOR, eligibility: ClinicalEligibility.PENDING_SCREENING, estimatedSessions: 1, multiSessionCommitted: true },
         { id: "case-hitl-ambiguous-endo", patientId: "patient-karim", rawComplaint: "تسوس عميق قريب من العصب بسن أمامي علوي.", clinicalSummaryAr: "تسوس عميق بسن أمامي علوي — يحتاج تدقيق HITL للتمييز بين حشوة عادية وحشوة جذر.", suspectedCategory: ClinicalCategory.Y5_OPERATIVE_ENDO, toothRegion: ToothRegion.ANTERIOR, aiVisionSummary: "تسوس عميق على الحد القاطع؛ يُنصح بمراجعة المُقيّم المختص (HITL).", eligibility: ClinicalEligibility.PENDING_SCREENING, needsHitlReview: true, estimatedSessions: 3, multiSessionCommitted: true },
         { id: "case-hitl-oral-med", patientId: "patient-yousif", rawComplaint: "تقرح أبيض على جانب اللسان مستمر لأكثر من 3 أسابيع.", clinicalSummaryAr: "تقرح مخاطي مستمر على جانب اللسان لأكثر من 3 أسابيع — أولوية فحص مبكر بعيادة طب الفم.", suspectedCategory: ClinicalCategory.Y5_ORAL_MEDICINE, toothRegion: ToothRegion.ORAL_MUCOSA, aiVisionSummary: "تقرح مخاطي مستمر — أولوية فحص مبكر في عيادة طب الفم دون إصدار أي تشخيص.", eligibility: ClinicalEligibility.PENDING_SCREENING, needsHitlReview: true, estimatedSessions: 1, multiSessionCommitted: true },
       ],
     });
 
-    // 8. Bulk Insert 4 Active SCHEDULED Screening Appointments
-    const nextMonday = getNextDateForDayOfWeek(1);
-    const nextWednesday = getNextDateForDayOfWeek(3);
+    // 8. Bulk Insert 4 Active SCHEDULED Screening Appointments — dynamically bound to exact shift.dayOfWeek!
+    const dateForShift = (shiftId: string) => {
+      const dow = shiftDayMap.get(shiftId);
+      if (typeof dow !== "number") throw new Error(`Unknown shiftId in seed: ${shiftId}`);
+      return getNextDateForDayOfWeek(dow);
+    };
     const now = new Date();
 
     await db.appointment.createMany({
       data: [
-        { id: "appt-demo-primary-endo", triageCaseId: "case-demo-primary-endo", patientId: "patient-haider", studentId: "student-ali-hassan", shiftId: "shift-ali-endo", appointmentType: AppointmentType.SCREENING, sessionNumber: 1, totalPlannedSessions: 4, scheduledDate: nextMonday, status: AppointmentStatus.SCHEDULED, notifiedAt: now, humanEscalationRequired: false },
-        { id: "appt-demo-escalation", triageCaseId: "case-demo-escalation-ext", patientId: "patient-karim", studentId: "student-ali-hassan", shiftId: "shift-ali-ext", appointmentType: AppointmentType.SCREENING, sessionNumber: 1, totalPlannedSessions: 1, scheduledDate: nextWednesday, status: AppointmentStatus.SCHEDULED, notifiedAt: new Date(Date.now() - 3 * 60 * 60 * 1000), humanEscalationRequired: true },
-        { id: "appt-demo-prostho", triageCaseId: "case-demo-prostho", patientId: "patient-layla", studentId: "student-mustafa-tariq", shiftId: "shift-mustafa-prostho", appointmentType: AppointmentType.SCREENING, sessionNumber: 1, totalPlannedSessions: 6, scheduledDate: nextMonday, status: AppointmentStatus.SCHEDULED, notifiedAt: now, humanEscalationRequired: true },
-        { id: "appt-demo-y4-op", triageCaseId: "case-demo-y4-operative", patientId: "patient-nadia", studentId: "student-ahmed-adel", shiftId: "shift-ahmed-op", appointmentType: AppointmentType.SCREENING, sessionNumber: 1, totalPlannedSessions: 1, scheduledDate: nextMonday, status: AppointmentStatus.SCHEDULED, notifiedAt: now },
+        { id: "appt-demo-primary-endo", triageCaseId: "case-demo-primary-endo", patientId: "patient-haider", studentId: "student-ali-hassan", shiftId: "shift-ali-endo", appointmentType: AppointmentType.SCREENING, sessionNumber: 1, totalPlannedSessions: 4, scheduledDate: dateForShift("shift-ali-endo"), status: AppointmentStatus.SCHEDULED, notifiedAt: now, humanEscalationRequired: false },
+        { id: "appt-demo-escalation", triageCaseId: "case-demo-escalation-ext", patientId: "patient-karim", studentId: "student-ali-hassan", shiftId: "shift-ali-ext", appointmentType: AppointmentType.SCREENING, sessionNumber: 1, totalPlannedSessions: 1, scheduledDate: dateForShift("shift-ali-ext"), status: AppointmentStatus.SCHEDULED, notifiedAt: new Date(Date.now() - 3 * 60 * 60 * 1000), humanEscalationRequired: true },
+        { id: "appt-demo-prostho", triageCaseId: "case-demo-prostho", patientId: "patient-layla", studentId: "student-mustafa-tariq", shiftId: "shift-mustafa-prostho", appointmentType: AppointmentType.SCREENING, sessionNumber: 1, totalPlannedSessions: 6, scheduledDate: dateForShift("shift-mustafa-prostho"), status: AppointmentStatus.SCHEDULED, notifiedAt: now, humanEscalationRequired: true },
+        { id: "appt-demo-y4-op", triageCaseId: "case-demo-y4-operative", patientId: "patient-nadia", studentId: "student-ahmed-adel", shiftId: "shift-ahmed-op", appointmentType: AppointmentType.SCREENING, sessionNumber: 1, totalPlannedSessions: 1, scheduledDate: dateForShift("shift-ahmed-op"), status: AppointmentStatus.SCHEDULED, notifiedAt: now },
       ],
     });
 
-    // 9. Bulk Insert Two-Tier Waitlist (3 EXTERNAL + 3 ON_CAMPUS_STANDBY)
+    // 9. Bulk Insert Two-Tier Waitlist (4 EXTERNAL incl. Y5_ORAL_MEDICINE + 6 Clinic-Scoped ON_CAMPUS_STANDBY)
     await db.waitlistEntry.createMany({
       data: [
         { id: "waitlist-endo-rank-1", triageCaseId: "case-waitlist-endo-1", patientId: "patient-suad", targetCategory: ClinicalCategory.Y5_OPERATIVE_ENDO, preferredDistrictAr: "الكرادة", priorityScore: 96.5, tier: WaitlistTier.EXTERNAL, campusRoleLabelAr: null, status: WaitlistStatus.WAITING },
-        { id: "waitlist-campus-endo-1", triageCaseId: "case-campus-standby-endo", patientId: "patient-campus-bilal", targetCategory: ClinicalCategory.Y5_OPERATIVE_ENDO, preferredDistrictAr: "باب المعظم", priorityScore: 94.0, tier: WaitlistTier.ON_CAMPUS_STANDBY, campusRoleLabelAr: "طالب كلية الصيدلة — داخل المجمع الطبي (وصول 5 دقائق)", status: WaitlistStatus.WAITING },
+        { id: "waitlist-campus-endo-1", triageCaseId: "case-campus-standby-endo", patientId: "patient-campus-bilal", targetCategory: ClinicalCategory.Y5_OPERATIVE_ENDO, preferredDistrictAr: "باب المعظم", priorityScore: 94.0, tier: WaitlistTier.ON_CAMPUS_STANDBY, campusRoleLabelAr: "طالب كلية الصيدلة — جامعة بغداد (وصول 5 دقائق)", status: WaitlistStatus.WAITING },
+        { id: "waitlist-oralmed-rank-1", triageCaseId: "case-waitlist-oralmed-ext", patientId: "patient-zainab-oralmed", targetCategory: ClinicalCategory.Y5_ORAL_MEDICINE, preferredDistrictAr: "باب المعظم", priorityScore: 93.0, tier: WaitlistTier.EXTERNAL, campusRoleLabelAr: null, status: WaitlistStatus.WAITING },
+        { id: "waitlist-campus-oralmed-1", triageCaseId: "case-campus-standby-oralmed", patientId: "patient-campus-saif", targetCategory: ClinicalCategory.Y5_ORAL_MEDICINE, preferredDistrictAr: "باب المعظم", priorityScore: 92.0, tier: WaitlistTier.ON_CAMPUS_STANDBY, campusRoleLabelAr: "طالب كلية التمريض — جامعة بغداد (وصول 6 دقائق)", status: WaitlistStatus.WAITING },
+        { id: "waitlist-campus-op-1", triageCaseId: "case-campus-standby-op", patientId: "patient-campus-tabarak", targetCategory: ClinicalCategory.Y4_OPERATIVE, preferredDistrictAr: "باب المعظم", priorityScore: 91.5, tier: WaitlistTier.ON_CAMPUS_STANDBY, campusRoleLabelAr: "طالبة كلية الطب — جامعة بغداد (وصول 5 دقائق)", status: WaitlistStatus.WAITING },
+        { id: "waitlist-campus-prostho-1", triageCaseId: "case-campus-standby-prostho", patientId: "patient-campus-raghad", targetCategory: ClinicalCategory.Y5_PROSTHO_COMPLETE, preferredDistrictAr: "القادسية", priorityScore: 89.5, tier: WaitlistTier.ON_CAMPUS_STANDBY, campusRoleLabelAr: "طالبة كلية الطب — الجامعة المستنصرية (وصول 5 دقائق)", status: WaitlistStatus.WAITING },
+        { id: "waitlist-campus-perio-1", triageCaseId: "case-campus-standby-perio", patientId: "patient-campus-ammar", targetCategory: ClinicalCategory.Y5_PERIO_DEEP, preferredDistrictAr: "القادسية", priorityScore: 88.0, tier: WaitlistTier.ON_CAMPUS_STANDBY, campusRoleLabelAr: "مقيم محيط الجامعة المستنصرية — القادسية (وصول 8 دقائق)", status: WaitlistStatus.WAITING },
+        { id: "waitlist-campus-ext-1", triageCaseId: "case-campus-standby-ext", patientId: "patient-campus-hussein", targetCategory: ClinicalCategory.Y5_EXTRACTION, preferredDistrictAr: "الجادرية", priorityScore: 87.0, tier: WaitlistTier.ON_CAMPUS_STANDBY, campusRoleLabelAr: "طالب كلية الهندسة — جامعة الفراهيدي (وصول 5 دقائق)", status: WaitlistStatus.WAITING },
         { id: "waitlist-endo-rank-2", triageCaseId: "case-waitlist-endo-2", patientId: "patient-karim", targetCategory: ClinicalCategory.Y5_OPERATIVE_ENDO, preferredDistrictAr: "الأعظمية", priorityScore: 78.0, tier: WaitlistTier.EXTERNAL, campusRoleLabelAr: null, status: WaitlistStatus.WAITING },
-        { id: "waitlist-campus-op-1", triageCaseId: "case-campus-standby-op", patientId: "patient-campus-tabarak", targetCategory: ClinicalCategory.Y4_OPERATIVE, preferredDistrictAr: "باب المعظم", priorityScore: 91.5, tier: WaitlistTier.ON_CAMPUS_STANDBY, campusRoleLabelAr: "طالبة كلية الطب — داخل المجمع الطبي (وصول 5 دقائق)", status: WaitlistStatus.WAITING },
-        { id: "waitlist-campus-perio-1", triageCaseId: "case-campus-standby-perio", patientId: "patient-campus-ammar", targetCategory: ClinicalCategory.Y5_PERIO_DEEP, preferredDistrictAr: "القادسية", priorityScore: 88.0, tier: WaitlistTier.ON_CAMPUS_STANDBY, campusRoleLabelAr: "مقيم محيط الجامعة — وصول 8 دقائق", status: WaitlistStatus.WAITING },
         { id: "waitlist-perio-rank-1", triageCaseId: "case-waitlist-perio", patientId: "patient-yousif", targetCategory: ClinicalCategory.Y5_PERIO_DEEP, preferredDistrictAr: "زيونة", priorityScore: 68.5, tier: WaitlistTier.EXTERNAL, campusRoleLabelAr: null, status: WaitlistStatus.WAITING },
       ],
     });
@@ -348,7 +367,7 @@ export async function seedDemoDatabase(externalPrisma?: PrismaClient) {
       data: [
         { sessionId: "seed-boot", triageCaseId: "case-demo-primary-endo", stepType: AgentStepType.SAFETY_GATE, toolName: "checkEmergencyRedFlags", summaryAr: "اجتياز فحص الطوارئ بنجاح لحالة حيدر جاسم الشمري — لا توجد علامات خطورة تستوجب الطوارئ.", payloadJson: JSON.stringify({ isEmergency: false, matchedFlags: [] }), latencyMs: 11 },
         { sessionId: "seed-boot", triageCaseId: "case-demo-primary-endo", stepType: AgentStepType.TOOL_RESULT, toolName: "findMatchingStudents", summaryAr: "تمت مطابقة الحالة (حشوة جذر أمامي — شفت 08:30 صباحاً) مع الطالب علي حسن الكعبي بدرجة 94/100 في جامعة بغداد.", payloadJson: JSON.stringify({ studentId: "student-ali-hassan", appointmentId: "appt-demo-primary-endo", score: 94, shiftStart: "08:30" }), latencyMs: 36 },
-        { sessionId: "seed-boot", triageCaseId: "case-campus-standby-endo", stepType: AgentStepType.TOOL_RESULT, toolName: "enqueuePatientToWaitlist", summaryAr: "تفعيل طبقتي الانتظار الذكي: سعاد عبد الله (خارجي #1) + بلال مهند العزاوي (احتياط داخل المجمع الطبي — وصول 5 دقائق لإنذار الدقيقة 15).", payloadJson: JSON.stringify({ externalTop: "waitlist-endo-rank-1", campusStandbyTop: "waitlist-campus-endo-1", cutoffMinutes: 30 }), latencyMs: 18 },
+        { sessionId: "seed-boot", triageCaseId: "case-campus-standby-endo", stepType: AgentStepType.TOOL_RESULT, toolName: "enqueuePatientToWaitlist", summaryAr: "تفعيل طبقتي الانتظار الذكي: 4 مراجعين خارجيين + 6 مراجعين احتياط داخل الحرم (بغداد: 3، المستنصرية: 2، الفراهيدي: 1) لإنذار الدقيقة 15.", payloadJson: JSON.stringify({ externalTop: "waitlist-endo-rank-1", campusStandbyTop: "waitlist-campus-endo-1", campusByUniversity: { baghdad: 3, mustansiriyah: 2, farahidi: 1 }, cutoffMinutes: 30 }), latencyMs: 18 },
         { sessionId: "seed-boot", triageCaseId: "case-hitl-oral-med", stepType: AgentStepType.HITL_REVIEW, toolName: "escalate_to_hitl_reviewer", summaryAr: "إحالة حالة تقرح اللسان المستمر (طب الفم) وحالة التسوس العميق إلى طابور المُقيّم المختص (HITL).", payloadJson: JSON.stringify({ queuedCases: ["case-hitl-ambiguous-endo", "case-hitl-oral-med"] }), latencyMs: 16 },
       ],
     });
@@ -356,10 +375,10 @@ export async function seedDemoDatabase(externalPrisma?: PrismaClient) {
     return {
       clinics: 3,
       students: 12,
-      patients: 9,
+      patients: 13,
       appointments: 4,
-      waitlistEntries: 6,
-      campusStandbyEntries: 3,
+      waitlistEntries: 10,
+      campusStandbyEntries: 6,
       hitlCases: 2,
       agentLogs: 4,
     };

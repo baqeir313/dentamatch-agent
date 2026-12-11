@@ -316,7 +316,33 @@ export function evaluateClinicalRouting(
     };
   }
 
-  // Rule 3: Y5_OPERATIVE_ENDO — Anterior Root Canal ONLY! Posterior molar root canal -> Non-Indicated
+  // Rule 3: Posterior Regular Filling (Y4_OPERATIVE, ALLOWED) vs Posterior Root Canal (Y5_OPERATIVE_ENDO, NON_INDICATED)
+  if (
+    toothRegion === ToothRegion.POSTERIOR &&
+    ((input.category === ClinicalCategory.Y5_OPERATIVE_ENDO && input.wantsRootCanal === false) ||
+      (input.category === ClinicalCategory.Y4_OPERATIVE && input.wantsRootCanal !== true))
+  ) {
+    const y4OpRule = CLINICAL_CATEGORY_RULES.Y4_OPERATIVE;
+    return {
+      resolvedCategory: ClinicalCategory.Y4_OPERATIVE,
+      allowed: true,
+      isLikelyNonIndicated: false,
+      warningAr:
+        "الحشوات العادية للأسنان الخلفية والطواحن متاحة ومجانية 100% في عيادة المعالجة والحشوات العادية (المرحلة الرابعة). سيتم حجز موعد فحص مبدئي (Screening) مع تقييم الأشعة للتأكد من أن السن يحتاج حشوة عادية فقط ولا يتطلب حشوة جذر خلفية.",
+      pedoRequirementsAr: null,
+      adultGateNoteAr: ADULT_GATE_NOTE_AR,
+      requiresMultiSession: false,
+      prefersShortBookingWindow: false,
+      estimatedSessions: y4OpRule.estimatedSessions,
+      sessionsRangeLabelAr: y4OpRule.sessionsRangeLabelAr,
+      recommendXray: true,
+      needsHitlReview: false,
+      priorityWeight: y4OpRule.priorityWeight,
+      categoryLabelAr: y4OpRule.labelAr,
+    };
+  }
+
+  // Rule 3b: Y5_OPERATIVE_ENDO — Anterior Root Canal ONLY! Posterior molar root canal -> Non-Indicated
   if (input.category === ClinicalCategory.Y5_OPERATIVE_ENDO) {
     const rule = CLINICAL_CATEGORY_RULES.Y5_OPERATIVE_ENDO;
     const isPosterior = toothRegion === ToothRegion.POSTERIOR;
@@ -328,7 +354,7 @@ export function evaluateClinicalRouting(
         allowed: false,
         isLikelyNonIndicated: true,
         warningAr:
-          "تنبيه هام قبل الحجز: عيادات المرحلة الخامسة في الكلية تستقبل حشوات الجذر للأسنان الأمامية فقط (Anterior Teeth). بالنسبة للطواحن والأسنان الخلفية، فحشوة الجذر غالباً تكون غير مطابقة لشروط الكلية (Non-Indicated) حتى لا تتكلف عناء الحضور دون الاستفادة. إذا كان السن يحتاج حشوة عادية فقط بدون عصب يمكن توجيهك لعيادة الحشوات، أما حشوة جذر الطاحونة فيُرجى مراجعة مركز تخصصي.",
+          "تنبيه هام قبل الحجز: عيادات المرحلة الخامسة في الكلية تستقبل حشوات الجذر للأسنان الأمامية فقط (Anterior Teeth). بالنسبة للطواحن والأسنان الخلفية، فحشوة الجذر غالباً تكون غير مطابقة لشروط الكلية (Non-Indicated) حتى لا تتكلف عناء الحضور دون الاستفادة. إذا كان السن يحتاج حشوة عادية فقط بدون عصب يمكن حجز موعد فحص مجاني في عيادة الحشوات العادية (المرحلة الرابعة)، أما حشوة جذر الطاحونة فيُرجى مراجعة مركز تخصصي.",
         pedoRequirementsAr: null,
         adultGateNoteAr: ADULT_GATE_NOTE_AR,
         requiresMultiSession: true,
@@ -347,7 +373,7 @@ export function evaluateClinicalRouting(
       allowed: true,
       isLikelyNonIndicated: false,
       warningAr:
-        "تتطلب حشوة الجذر للسن الأمامي التزاماً بـ 3 إلى 4 جلسات أسبوعية في نفس يوم ووقت شفت الطالب الثابت (08:30 صباحاً)، ويُفضّل إحضار صورة أشعة للسن إن توفرت.",
+        "تتطلب حشوة الجذر للسن الأمامي التزاماً بـ 3 إلى 4 جلسات أسبوعية في نفس يوم ووقت شفت الطالب الثابت، ويُفضّل إحضار صورة أشعة للسن إن توفرت.",
       pedoRequirementsAr: null,
       adultGateNoteAr: ADULT_GATE_NOTE_AR,
       requiresMultiSession: true,

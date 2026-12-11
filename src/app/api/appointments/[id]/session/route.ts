@@ -7,6 +7,7 @@ export const dynamic = "force-dynamic";
 const SessionActionSchema = z.object({
   mode: z.enum(["NEXT_SESSION", "LAB_REDO", "COMPLETE_TREATMENT"]),
   reason: z.string().max(400).optional(),
+  expectedScheduledDate: z.string().max(40).optional(),
   sessionId: z.string().optional(),
 });
 
@@ -30,6 +31,7 @@ export async function POST(
       appointmentId: id,
       mode: parsed.data.mode,
       reason: parsed.data.reason,
+      expectedScheduledDate: parsed.data.expectedScheduledDate,
       sessionId: parsed.data.sessionId ?? null,
     });
 

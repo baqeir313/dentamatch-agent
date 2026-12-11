@@ -143,13 +143,122 @@ export interface RunAgentOutput {
   }>;
 }
 
-function parseModelJsonResponse(rawText: string): AgentChatResponse {
-  const cleaned = rawText
+const DEFAULT_NON_INDICATED_CHIPS = [
+  { label: "أعتقد يحتاج حشوة عادية فقط", value: "أعتقد يحتاج حشوة عادية فقط بدون عصب" },
+  { label: "الاستفسار عن حالة أخرى", value: "أريد الاستفسار عن حالة سنية أخرى" },
+];
+
+const JSON_KEY_LEAK_REGEX =
+  /"(?:replyAr|quickChips|triageStage|bookingTicket|needsPhotoHint)"\s*:/;
+
+function unescapeJsonFragment(text: string): string {
+  return text
+    .replace(/\\n/g, "\n")
+    .replace(/\\"/g, '"')
+    .replace(/\\t/g, " ")
+    .replace(/^\s*["'«]+/, "")
+    .replace(/["'»,\s]+$/, "")
+    .trim();
+}
+
+function sanitizeReplyNoJsonLeak(reply: string): string {
+  let clean = (reply || "").trim();
+  // Strip any accidental JSON wrapper or trailing JSON key fragments
+  if (JSON_KEY_LEAK_REGEX.test(clean)) {
+    const extracted = extractReplyByKeyBoundary(clean);
+    if (extracted) {
+      clean = extracted;
+    } else {
+      clean = clean
+        .replace(/\{[\s\S]*?"replyAr"\s*:\s*/i, "")
+        .replace(/,?\s*"(?:quickChips|triageStage|needsPhotoHint|bookingTicket)"[\s\S]*$/i, "")
+        .replace(/^[\s{"']+|[\s}"',]+$/g, "")
+        .trim();
+    }
+  }
+  // Remove any remaining fenced JSON blocks or raw `{ "key": ... }` blobs
+  clean = clean
+    .replace(/```(?:json)?[\s\S]*?```/gi, "")
+    .replace(/\{\s*"[a-zA-Z0-9_]+"[\s\S]*?\}/g, "")
+    .trim();
+
+  if (!clean || JSON_KEY_LEAK_REGEX.test(clean)) {
+    return "أهلاً بك في نظام DentaMatch. يرجى توضيح شكواك السنية باختصار (العمر والمنطقة في بغداد) لأساعدك بالفرز الأولي.";
+  }
+  return clean;
+}
+
+function extractReplyByKeyBoundary(raw: string): string | null {
+  const match = raw.match(
+    /"replyAr"\s*:\s*([\s\S]*?)(?=,\s*"(?:quickChips|triageStage|needsPhotoHint|bookingTicket)"\s*:|\s*\}\s*$)/i
+  );
+  if (!match || !match[1]) return null;
+  const candidate = unescapeJsonFragment(match[1]);
+  return candidate.length >= 2 ? candidate : null;
+}
+
+function extractQuickChipsFromRaw(
+  raw: string
+): Array<{ label: string; value: string }> {
+  const arrMatch = raw.match(/"quickChips"\s*:\s*(\[[\s\S]*?\])/i);
+  if (arrMatch && arrMatch[1]) {
+    try {
+      const parsed = JSON.parse(arrMatch[1]);
+      if (Array.isArray(parsed)) {
+        return parsed
+          .filter(
+            (c: unknown): c is { label: string; value: string } =>
+              Boolean(c) &&
+              typeof (c as { label?: unknown }).label === "string" &&
+              typeof (c as { value?: unknown }).value === "string" &&
+              (c as { label: string }).label.trim().length > 0 &&
+              (c as { value: string }).value.trim().length > 0
+          )
+          .slice(0, 6);
+      }
+    } catch {
+      // Fall through to object regex extraction
+    }
+    const chips: Array<{ label: string; value: string }> = [];
+    const itemRegex =
+      /"label"\s*:\s*"([^"]+)"\s*,\s*"value"\s*:\s*"([^"]+)"/g;
+    let m: RegExpExecArray | null;
+    while ((m = itemRegex.exec(arrMatch[1])) !== null && chips.length < 6) {
+      chips.push({ label: m[1].trim(), value: m[2].trim() });
+    }
+    if (chips.length > 0) return chips;
+  }
+  return [];
+}
+
+function finalizeAgentResponse(resp: AgentChatResponse): AgentChatResponse {
+  const safeReply = sanitizeReplyNoJsonLeak(resp.replyAr);
+  let safeChips = Array.isArray(resp.quickChips) ? resp.quickChips.slice(0, 6) : [];
+  if (resp.triageStage === "NON_INDICATED" && safeChips.length === 0) {
+    safeChips = DEFAULT_NON_INDICATED_CHIPS;
+  }
+  return {
+    ...resp,
+    replyAr: safeReply,
+    quickChips: safeChips,
+  };
+}
+
+/**
+ * 3-Layer Bulletproof JSON Repair & Anti-Leak Parser:
+ * (1) Strip markdown fences & run standard JSON.parse().
+ * (2) Deterministic key-boundary extractor when Gemini omits quotes around replyAr or breaks JSON syntax.
+ * (3) Final anti-leak sanitizer guaranteeing raw JSON keys/braces NEVER appear in patient chat,
+ *     and NON_INDICATED always includes actionable Arabic quickChips.
+ */
+export function parseAgentJson(rawText: string): AgentChatResponse {
+  const cleaned = (rawText || "")
     .trim()
     .replace(/^```(?:json)?\s*/i, "")
     .replace(/\s*```$/i, "")
     .trim();
 
+  // Layer 1: Standard JSON parsing
   const candidates: string[] = [cleaned];
   const firstBrace = cleaned.indexOf("{");
   const lastBrace = cleaned.lastIndexOf("}");
@@ -162,10 +271,10 @@ function parseModelJsonResponse(rawText: string): AgentChatResponse {
       const parsed = JSON.parse(candidate);
       const validated = AgentChatResponseSchema.safeParse(parsed);
       if (validated.success) {
-        return validated.data;
+        return finalizeAgentResponse(validated.data);
       }
       if (parsed && typeof parsed.replyAr === "string") {
-        return {
+        return finalizeAgentResponse({
           replyAr: parsed.replyAr,
           quickChips: Array.isArray(parsed.quickChips)
             ? parsed.quickChips
@@ -184,17 +293,39 @@ function parseModelJsonResponse(rawText: string): AgentChatResponse {
               : "CLARIFYING",
           needsPhotoHint: Boolean(parsed.needsPhotoHint),
           bookingTicket: parsed.bookingTicket ?? null,
-        };
+        });
       }
     } catch {
-      // Try next candidate
+      // Try next candidate or proceed to Layer 2 deterministic repair
     }
   }
 
-  return {
-    replyAr:
-      cleaned ||
-      "أهلاً بك في نظام DentaMatch. يرجى توضيح شكواك السنية باختصار (العمر والمنطقة في بغداد) لأساعدك بالفرز الأولي.",
+  // Layer 2: Deterministic key-boundary extractor for malformed JSON (e.g. unquoted "replyAr": عذراً...)
+  if (JSON_KEY_LEAK_REGEX.test(cleaned)) {
+    const extractedReply = extractReplyByKeyBoundary(cleaned);
+    const stageMatch = cleaned.match(/"triageStage"\s*:\s*"?([A-Z_]+)"?/i);
+    const stageCandidate = stageMatch?.[1]?.toUpperCase();
+    const parsedStage =
+      AgentChatResponseSchema.shape.triageStage.safeParse(stageCandidate);
+    const triageStage = parsedStage.success ? parsedStage.data : "CLARIFYING";
+    const quickChips = extractQuickChipsFromRaw(cleaned);
+    const photoMatch = cleaned.match(/"needsPhotoHint"\s*:\s*(true|false)/i);
+    const needsPhotoHint = photoMatch ? photoMatch[1].toLowerCase() === "true" : false;
+
+    if (extractedReply) {
+      return finalizeAgentResponse({
+        replyAr: extractedReply,
+        quickChips,
+        triageStage,
+        needsPhotoHint,
+        bookingTicket: null,
+      });
+    }
+  }
+
+  // Layer 3: Safe fallback with anti-leak sanitization
+  return finalizeAgentResponse({
+    replyAr: cleaned,
     quickChips: [
       { label: "ألم سن / حشوة", value: "عندي ألم بسن وأحتاج حشوة" },
       { label: "قلع سن", value: "أريد قلع سن" },
@@ -203,7 +334,7 @@ function parseModelJsonResponse(rawText: string): AgentChatResponse {
     triageStage: "CLARIFYING",
     needsPhotoHint: false,
     bookingTicket: null,
-  };
+  });
 }
 
 function hasConfiguredGeminiKey(): boolean {
@@ -384,11 +515,17 @@ async function runDeterministicFallbackCoordinator(params: {
   const wantsChildExtraction =
     isChild && /(قلع|نقلع|يتحرك|خلع|نشيل)/i.test(analysisSource);
 
+  const wantsRegularFillingClarification =
+    /(حشو[ةه]\s*عادي[ةه]|بدون\s*عصب|فقط\s*حشو[ةه])/i.test(cleanMsg);
+
   let suspectedCategory: ClinicalCategory | undefined = nextState.resolvedCategory;
   let toothRegion: ToothRegion = nextState.toothRegion ?? ToothRegion.UNKNOWN;
   let wantsRootCanal = false;
 
-  if (!suspectedCategory) {
+  if (wantsRegularFillingClarification) {
+    suspectedCategory = ClinicalCategory.Y4_OPERATIVE;
+    wantsRootCanal = false;
+  } else if (!suspectedCategory) {
     if (/(تقويم|بريسز|braces|ortho)/i.test(analysisSource)) {
       suspectedCategory = ClinicalCategory.Y5_ORTHO_EXCLUDED;
     } else if (/(تقرح|لسان|مفصل|فك|tmj|حبوب|التهاب.*فم|خد|لون.*لثة)/i.test(analysisSource)) {
@@ -477,7 +614,10 @@ async function runDeterministicFallbackCoordinator(params: {
       age: nextState.patientAge,
       isChild,
       wantsChildExtraction,
-      wantsRootCanal: wantsRootCanal || suspectedCategory === ClinicalCategory.Y5_OPERATIVE_ENDO,
+      wantsRootCanal:
+        wantsRegularFillingClarification
+          ? false
+          : wantsRootCanal || suspectedCategory === ClinicalCategory.Y5_OPERATIVE_ENDO,
     },
     {
       sessionId: params.sessionId,
@@ -577,7 +717,7 @@ async function runDeterministicFallbackCoordinator(params: {
       updatedTriageCaseId,
       updatedPatientId,
       response: {
-        replyAr: `ممتاز، تم التوجيه الأولي نحو: ${routing.categoryLabelAr}.${routing.warningAr ? `\n${routing.warningAr}` : ""}\n\nقبل عرض الشفتات الثابتة (08:30 صباحاً)، يرجى تزويدنا بالمعلومات التالية:\n- ${missingClarifications.join("\n- ")}`,
+        replyAr: `ممتاز، تم التوجيه الأولي نحو: ${routing.categoryLabelAr}.${routing.warningAr ? `\n${routing.warningAr}` : ""}\n\nقبل عرض الشفتات الأكاديمية الثابتة، يرجى تزويدنا بالمعلومات التالية:\n- ${missingClarifications.join("\n- ")}`,
         quickChips: !nextState.patientDistrictAr
           ? [
               { label: "الكرادة — عمري 25", value: "عمري 25 ومنطقتي الكرادة، والسن أمامي" },
@@ -1062,7 +1202,7 @@ export async function runDentaMatchAgent(
                   : "المراجع";
               shortCircuitedResponse = {
                 replyAr: isWaitlisted
-                  ? `تم إدراجك بنجاح في قائمة الانتظار الذكية (${ticket.categoryLabelAr}) بالترتيب #${ticket.waitlistPosition ?? 1}، وسيتم إشعارك تلقائياً فور توفر أول شفت شاغر (08:30 صباحاً).`
+                  ? `تم إدراجك بنجاح في قائمة الانتظار الذكية (${ticket.categoryLabelAr}) بالترتيب #${ticket.waitlistPosition ?? 1}، وسيتم إشعارك تلقائياً فور توفر أول شفت أكاديمي شاغر.`
                   : `تم تأكيد حجز موعد الفحص المبدئي (Screening) بنجاح للمراجع ${cleanPatientName} في ${ticket.clinicNameAr} مع الطالب ${ticket.studentName} (${ticket.dayLabelAr} ${ticket.timeRange}، تاريخ ${ticket.scheduledDate}). العلاج مجاني 100%، ويُرجى قراءة تعليمات بوابة الجامعة أسفل التذكرة والضغط على "وصلت للبوابة" عند وصولك.`,
                 quickChips: [
                   {
@@ -1096,7 +1236,7 @@ export async function runDentaMatchAgent(
         break;
       }
 
-      parsedResponse = shortCircuitedResponse ?? parseModelJsonResponse(finalResponseText);
+      parsedResponse = shortCircuitedResponse ?? parseAgentJson(finalResponseText);
 
       // Deterministic Integrity Gate: LLM may NEVER claim triageStage="BOOKED" unless a real DB booking committed
       if (!shortCircuitedResponse && parsedResponse.triageStage === "BOOKED") {

@@ -17,6 +17,12 @@ import {
   CATEGORY_LABELS_AR,
   ELIGIBILITY_AR,
 } from "@/lib/clinicalLabels";
+import {
+  formatAppointmentsAr,
+  formatChairsAr,
+  formatPatientsAr,
+  formatStudentsAr,
+} from "@/lib/arabicPlural";
 
 interface ShiftPoolItem {
   clinicId: string;
@@ -301,7 +307,7 @@ export default function AdminConsolePage() {
                     {stats.kpis.totalCases}
                   </div>
                   <div className="text-[11px] text-[#0D6E6E] font-semibold mt-1 tabular-nums">
-                    {stats.kpis.activeAppointments} موعد نشط • {stats.kpis.waitingWaitlistCount} بقائمة الانتظار
+                    {formatAppointmentsAr(stats.kpis.activeAppointments)} نشطة • {stats.kpis.waitingWaitlistCount} بقائمة الانتظار
                   </div>
                 </div>
 
@@ -311,7 +317,7 @@ export default function AdminConsolePage() {
                     {stats.kpis.verifiedStudents}
                   </div>
                   <div className="text-[11px] text-[#B45309] font-semibold mt-1 tabular-nums">
-                    {stats.kpis.pendingStudents} طالب بانتظار توثيق الهوية
+                    {formatStudentsAr(stats.kpis.pendingStudents)} بانتظار توثيق الهوية
                   </div>
                 </div>
 
@@ -321,7 +327,7 @@ export default function AdminConsolePage() {
                     {stats.kpis.autoBackfillRecoveryRate}%
                   </div>
                   <div className="text-[11px] text-slate-600 mt-1 tabular-nums">
-                    تمت ترقية {stats.kpis.promotedWaitlistCount} مريض من قائمة الانتظار
+                    تمت ترقية {formatPatientsAr(stats.kpis.promotedWaitlistCount)} من قائمة الانتظار
                   </div>
                 </div>
 
@@ -371,7 +377,7 @@ export default function AdminConsolePage() {
                           <tr key={`${p.clinicId}-${p.dayOfWeek}`}>
                             <td className="p-3 font-semibold">{p.clinicNameAr}</td>
                             <td className="p-3 font-bold">{p.dayLabelAr}</td>
-                            <td className="p-3 font-bold">{p.totalStudentChairs} كرسي</td>
+                            <td className="p-3 font-bold">{formatChairsAr(p.totalStudentChairs)}</td>
                             <td className="p-3 text-[#0D6E6E] font-extrabold">
                               +{p.recommendedOverbookingBuffer} فحص سريع
                             </td>

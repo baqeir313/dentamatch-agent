@@ -242,7 +242,7 @@ export const AGENT_FUNCTION_DECLARATIONS: FunctionDeclaration[] = [
         },
         patientPhone: {
           type: Type.STRING,
-          description: "Iraqi phone number (07xxxxxxxxx).",
+          description: "Iraqi mobile number: 11 digits starting with 077, 078, 079, or 075.",
         },
         patientAge: {
           type: Type.INTEGER,
@@ -548,7 +548,7 @@ export async function executeAgentTool(
           toolName,
           summaryAr:
             offeredShifts.length > 0
-              ? `تم إيجاد ${offeredShifts.length} شفتات ثابتة (08:30) لـ ${rule.shortLabelAr} قرب ${district} — الخيار #1: ${offeredShifts[0].studentName} (${offeredShifts[0].dayLabelAr} ${offeredShifts[0].startTime}).`
+              ? `تم إيجاد ${offeredShifts.length} شفتات ثابتة لـ ${rule.shortLabelAr} قرب ${district} — الخيار #1: ${offeredShifts[0].studentName} (${offeredShifts[0].dayLabelAr} ${offeredShifts[0].startTime}–${offeredShifts[0].endTime}).`
               : `لا توجد شفتات شاغرة حالياً لـ ${rule.shortLabelAr} — يُقترح قائمة الانتظار الذكية.`,
           payload: {
             district,
@@ -667,13 +667,14 @@ export async function executeAgentTool(
       }
 
       const cleanPhone = args.patientPhone.replace(/[\s-]/g, "");
-      if (!/^07[3-9]\d{8}$/.test(cleanPhone)) {
+      if (!/^07[5789]\d{8}$/.test(cleanPhone)) {
         return {
           result: {
             success: false,
             error: "INVALID_IRAQI_PHONE",
             missingFields: ["patientPhone"],
-            messageAr: "يرجى إدخال رقم هاتف عراقي صحيح مكون من 11 رقماً يبدأ بـ 07 (مثال: 07701234567).",
+            messageAr:
+              "رقم الهاتف العراقي غير صحيح؛ يجب أن يتكون من 11 رقماً ويبدأ بـ 077 أو 078 أو 079 أو 075.",
           },
         };
       }
@@ -859,7 +860,7 @@ export async function executeAgentTool(
                   categoryLabelAr: rule.labelAr,
                   clinicalSummaryAr: cleanSummary,
                   dayLabelAr: "عند أول شفت شاغر",
-                  timeRange: "08:30–11:00 (إشعار فوري)",
+                  timeRange: "حسب جدول الشفت الثابت (إشعار فوري)",
                   scheduledDate: "قائمة الانتظار",
                   estimatedSessions: rule.estimatedSessions,
                   appointmentType: "SCREENING",
@@ -898,7 +899,7 @@ export async function executeAgentTool(
             categoryLabelAr: rule.labelAr,
             clinicalSummaryAr: cleanSummary,
             dayLabelAr: "عند أول شفت شاغر",
-            timeRange: "08:30–11:00 (إشعار فوري)",
+            timeRange: "حسب جدول الشفت الثابت (إشعار فوري)",
             scheduledDate: "قائمة الانتظار",
             estimatedSessions: rule.estimatedSessions,
             appointmentType: "SCREENING",
@@ -1014,7 +1015,7 @@ export async function executeAgentTool(
         PEDIATRIC_ROUTING:
           "قلع أسنان الأطفال يُحوّل دائماً إلى عيادة طب الأسنان الوقائي (المرحلة الخامسة)، بينما عيادة الأطفال (Pedo) مخصصة لبتر اللب (Pulpotomy) والحشوات العادية فقط. يشترط لحالات الأطفال: هوية الطفل + هوية ولي الأمر + حضور ولي الأمر لتوقيع التعهد.",
         FIXED_SHIFTS:
-          "مواعيد العيادات الصباحية ثابتة الساعة 08:30 صباحاً وتختلف الأيام حسب جدول الكروب الأكاديمي للطلبة (الأحد–الخميس). يُغلق استقبال الحالات بعد 30 دقيقة من بدء الشفت.",
+          "مواعيد العيادات التعليمية ثابتة حسب جدول الكروب الأكاديمي لكل طالب (الأحد–الخميس). يُغلق استقبال الحالات بعد 30 دقيقة من بدء الشفت.",
         SCREENING_REQUIREMENTS:
           "الزيارة الأولى هي دائماً فحص مبدئي (Screening). للبالغين لا تُطلب هوية عند البوابة؛ فقط انتظر عند بوابة التفتيش حتى ينزل الطالب لتسجيل اسمك الكامل بدفتر الأمنية. للأطفال تُطلب هوية الطفل + هوية ولي الأمر + حضور ولي الأمر.",
         PREVENTION_AGE_LIMIT:

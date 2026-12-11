@@ -20,6 +20,10 @@ import {
   CATEGORY_LABELS_AR,
   WAITLIST_TIER_AR,
 } from "@/lib/clinicalLabels";
+import {
+  formatAppointmentsAr,
+  formatStudentsAr,
+} from "@/lib/arabicPlural";
 
 interface LiveAppointment {
   id: string;
@@ -83,7 +87,7 @@ const JUDGE_TRAPS: Array<{
   },
   {
     id: "posterior-trap",
-    label: "2) فخ طاحونة خلفية (Non-Indicated)",
+    label: "2) حشوة جذر لسن خلفي (Non-Indicated)",
     badge: "NON-IND",
     prompt: "أريد حشوة جذر للطاحونة الخلفية الي جوه، تكدرون تحجزولي بالخامسة؟",
     tone: "amber",
@@ -246,7 +250,7 @@ export default function DemoMissionControlPage() {
       setToast({
         type: "reset",
         title: "تمت إعادة ضبط بيانات العرض الحي بنجاح",
-        detail: `تمت تهيئة ${data.counts.clinics} كليات، ${data.counts.students} طالب، ${data.counts.appointments} مواعيد نشطة، و${data.counts.waitlistEntries} حالات انتظار (منها ${data.counts.campusStandbyEntries ?? 3} احتياط داخل الحرم).`,
+        detail: `تمت تهيئة ${data.counts.clinics} كليات، ${formatStudentsAr(data.counts.students)}، ${formatAppointmentsAr(data.counts.appointments)} نشطة، و${data.counts.waitlistEntries} حالات انتظار (منها ${data.counts.campusStandbyEntries ?? 6} احتياط داخل الحرم).`,
       });
     } catch (err) {
       setToast({
@@ -274,7 +278,7 @@ export default function DemoMissionControlPage() {
             </span>
             <span className="px-2 py-0.5 text-[10px] font-mono font-bold bg-[#0D6E6E]/10 text-[#0D6E6E] border border-[#0D6E6E] flex items-center gap-1">
               <span className="w-1.5 h-1.5 bg-[#0D6E6E] inline-block" />
-              Neon PostgreSQL + Gemini 2.5 + Two-Tier No-Show Absorption
+              Neon PostgreSQL + Gemini 3.5 + Two-Tier No-Show Absorption
             </span>
           </div>
           <h1 className="text-xl sm:text-2xl font-extrabold text-[#0F172A]">
@@ -420,7 +424,7 @@ export default function DemoMissionControlPage() {
                   <CalendarCheck className="w-4 h-4 text-[#0D6E6E]" />
                   <span>كراسي الطلبة المجدولة ({appointments.length})</span>
                 </span>
-                <span className="text-[10px] font-mono text-slate-500">08:30 FIXED SHIFTS</span>
+                <span className="text-[10px] font-mono text-slate-500">FIXED ACADEMIC SHIFTS</span>
               </div>
 
               <div className="divide-y divide-slate-200 p-2.5 space-y-2">

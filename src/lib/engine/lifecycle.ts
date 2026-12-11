@@ -108,15 +108,160 @@ export type SessionActionMode =
   | "LAB_REDO"
   | "COMPLETE_TREATMENT";
 
+export function addExactDaysUtc(date: Date, days: number): Date {
+  return new Date(
+    Date.UTC(
+      date.getUTCFullYear(),
+      date.getUTCMonth(),
+      date.getUTCDate() + days,
+      date.getUTCHours(),
+      date.getUTCMinutes(),
+      date.getUTCSeconds(),
+      0
+    )
+  );
+}
+
 export interface AdvanceSessionInput {
   appointmentId: string;
   mode: SessionActionMode;
   reason?: string;
+  expectedScheduledDate?: string;
   sessionId?: string | null;
 }
 
 export async function advanceTreatmentSession(input: AdvanceSessionInput) {
   const startedAt = Date.now();
+
+  if (input.mode === "NEXT_SESSION") {
+    const txRes = await prisma.$transaction(async (tx) => {
+      const appt = await tx.appointment.findUnique({
+        where: { id: input.appointmentId },
+        include: {
+          patient: true,
+          student: { include: { clinic: true } },
+          shift: true,
+          triageCase: true,
+        },
+      });
+      if (!appt) throw new Error("APPOINTMENT_NOT_FOUND");
+
+      // Server-side idempotency guard against rapid double-click (+14d bug protection)
+      const currentDateKey = appt.scheduledDate.toISOString().slice(0, 10);
+      if (
+        input.expectedScheduledDate &&
+        input.expectedScheduledDate.slice(0, 10) !== currentDateKey
+      ) {
+        return { appt, updated: appt, alreadyApplied: true };
+      }
+
+      const nextSession = Math.min(appt.totalPlannedSessions, appt.sessionNumber + 1);
+      const nextDate = addExactDaysUtc(appt.scheduledDate, 7);
+
+      const updated = await tx.appointment.update({
+        where: { id: appt.id },
+        data: {
+          status: AppointmentStatus.IN_TREATMENT,
+          appointmentType: AppointmentType.TREATMENT_SESSION,
+          sessionNumber: nextSession,
+          scheduledDate: nextDate,
+        },
+        include: { patient: true, student: true, shift: true },
+      });
+
+      return { appt, updated, alreadyApplied: false };
+    }, { maxWait: 10_000, timeout: 20_000 });
+
+    const { appt, updated, alreadyApplied } = txRes;
+    const summaryAr = `تمت جدولة الجلسة العلاجية ${updated.sessionNumber} من ${updated.totalPlannedSessions} للمريض ${appt.patient.fullName} على نفس الشفت الثابت (${appt.shift.dayLabelAr} ${updated.scheduledDate.toISOString().slice(0, 10)}).`;
+
+    if (!alreadyApplied) {
+      await logAgentStep({
+        sessionId: input.sessionId ?? null,
+        triageCaseId: appt.triageCaseId,
+        stepType: AgentStepType.CLINICAL_OVERRIDE,
+        toolName: "advanceTreatmentSession:NEXT_SESSION",
+        summaryAr,
+        payload: {
+          appointmentId: appt.id,
+          sessionNumber: updated.sessionNumber,
+          totalPlannedSessions: updated.totalPlannedSessions,
+          scheduledDate: updated.scheduledDate.toISOString(),
+          requirementIncremented: false,
+        },
+        latencyMs: Date.now() - startedAt,
+      });
+    }
+
+    return { mode: input.mode, appointment: updated, summaryAr, requirementIncremented: false };
+  }
+
+  if (input.mode === "LAB_REDO") {
+    const reasonText =
+      input.reason?.trim() || "إعادة طبعة / تعديل عمل المختبر (+7 أيام على نفس الشفت الثابت)";
+
+    const txRes = await prisma.$transaction(async (tx) => {
+      const appt = await tx.appointment.findUnique({
+        where: { id: input.appointmentId },
+        include: {
+          patient: true,
+          student: { include: { clinic: true } },
+          shift: true,
+          triageCase: true,
+        },
+      });
+      if (!appt) throw new Error("APPOINTMENT_NOT_FOUND");
+
+      // Server-side idempotency guard: if expectedScheduledDate no longer matches current DB date,
+      // a duplicate click already shifted +7 days — return cleanly without shifting a second time (+14d)!
+      const currentDateKey = appt.scheduledDate.toISOString().slice(0, 10);
+      if (
+        input.expectedScheduledDate &&
+        input.expectedScheduledDate.slice(0, 10) !== currentDateKey
+      ) {
+        return { appt, updated: appt, alreadyApplied: true };
+      }
+
+      const nextDate = addExactDaysUtc(appt.scheduledDate, 7);
+
+      const updated = await tx.appointment.update({
+        where: { id: appt.id },
+        data: {
+          status: AppointmentStatus.IN_TREATMENT,
+          labRedoCount: { increment: 1 },
+          lastLabRedoReason: reasonText,
+          scheduledDate: nextDate,
+        },
+        include: { patient: true, student: true, shift: true },
+      });
+
+      return { appt, updated, alreadyApplied: false };
+    }, { maxWait: 10_000, timeout: 20_000 });
+
+    const { appt, updated, alreadyApplied } = txRes;
+    const summaryAr = `تم تسجيل إعادة جلسة/خطأ مختبر (Lab Redo #${updated.labRedoCount}) للمريض ${appt.patient.fullName}: تم ترحيل الموعد +7 أيام إلى ${updated.scheduledDate.toISOString().slice(0, 10)} مع الإبقاء على الجلسة ${updated.sessionNumber}/${updated.totalPlannedSessions} دون التأثير على رصيد التخرج.`;
+
+    if (!alreadyApplied) {
+      await logAgentStep({
+        sessionId: input.sessionId ?? null,
+        triageCaseId: appt.triageCaseId,
+        stepType: AgentStepType.CLINICAL_OVERRIDE,
+        toolName: "advanceTreatmentSession:LAB_REDO",
+        summaryAr,
+        payload: {
+          appointmentId: appt.id,
+          sessionNumber: updated.sessionNumber,
+          labRedoCount: updated.labRedoCount,
+          lastLabRedoReason: reasonText,
+          scheduledDate: updated.scheduledDate.toISOString(),
+          requirementIncremented: false,
+        },
+        latencyMs: Date.now() - startedAt,
+      });
+    }
+
+    return { mode: input.mode, appointment: updated, summaryAr, requirementIncremented: false };
+  }
 
   const appt = await prisma.appointment.findUnique({
     where: { id: input.appointmentId },
@@ -130,82 +275,6 @@ export async function advanceTreatmentSession(input: AdvanceSessionInput) {
 
   if (!appt) {
     throw new Error("APPOINTMENT_NOT_FOUND");
-  }
-
-  if (input.mode === "NEXT_SESSION") {
-    const nextSession = Math.min(appt.totalPlannedSessions, appt.sessionNumber + 1);
-    const nextDate = new Date(appt.scheduledDate);
-    nextDate.setUTCDate(nextDate.getUTCDate() + 7);
-
-    const updated = await prisma.appointment.update({
-      where: { id: appt.id },
-      data: {
-        status: AppointmentStatus.IN_TREATMENT,
-        appointmentType: AppointmentType.TREATMENT_SESSION,
-        sessionNumber: nextSession,
-        scheduledDate: nextDate,
-      },
-      include: { patient: true, student: true, shift: true },
-    });
-
-    const summaryAr = `تمت جدولة الجلسة العلاجية ${nextSession} من ${appt.totalPlannedSessions} للمريض ${appt.patient.fullName} على نفس الشفت الثابت (${appt.shift.dayLabelAr} ${nextDate.toISOString().slice(0, 10)}).`;
-
-    await logAgentStep({
-      sessionId: input.sessionId ?? null,
-      triageCaseId: appt.triageCaseId,
-      stepType: AgentStepType.CLINICAL_OVERRIDE,
-      toolName: "advanceTreatmentSession:NEXT_SESSION",
-      summaryAr,
-      payload: {
-        appointmentId: appt.id,
-        sessionNumber: nextSession,
-        totalPlannedSessions: appt.totalPlannedSessions,
-        scheduledDate: nextDate.toISOString(),
-        requirementIncremented: false,
-      },
-      latencyMs: Date.now() - startedAt,
-    });
-
-    return { mode: input.mode, appointment: updated, summaryAr, requirementIncremented: false };
-  }
-
-  if (input.mode === "LAB_REDO") {
-    const nextDate = new Date(appt.scheduledDate);
-    nextDate.setUTCDate(nextDate.getUTCDate() + 7);
-    const reasonText =
-      input.reason?.trim() || "إعادة طبعة / تعديل عمل المختبر (+7 أيام على نفس الشفت الثابت)";
-
-    const updated = await prisma.appointment.update({
-      where: { id: appt.id },
-      data: {
-        status: AppointmentStatus.IN_TREATMENT,
-        labRedoCount: { increment: 1 },
-        lastLabRedoReason: reasonText,
-        scheduledDate: nextDate,
-      },
-      include: { patient: true, student: true, shift: true },
-    });
-
-    const summaryAr = `تم تسجيل إعادة جلسة/خطأ مختبر (Lab Redo #${updated.labRedoCount}) للمريض ${appt.patient.fullName}: تم ترحيل الموعد +7 أيام (${nextDate.toISOString().slice(0, 10)}) مع الإبقاء على الجلسة ${appt.sessionNumber}/${appt.totalPlannedSessions} دون التأثير على رصيد التخرج.`;
-
-    await logAgentStep({
-      sessionId: input.sessionId ?? null,
-      triageCaseId: appt.triageCaseId,
-      stepType: AgentStepType.CLINICAL_OVERRIDE,
-      toolName: "advanceTreatmentSession:LAB_REDO",
-      summaryAr,
-      payload: {
-        appointmentId: appt.id,
-        sessionNumber: appt.sessionNumber,
-        labRedoCount: updated.labRedoCount,
-        lastLabRedoReason: reasonText,
-        scheduledDate: nextDate.toISOString(),
-        requirementIncremented: false,
-      },
-      latencyMs: Date.now() - startedAt,
-    });
-
-    return { mode: input.mode, appointment: updated, summaryAr, requirementIncremented: false };
   }
 
   // COMPLETE_TREATMENT — ONLY HERE do we increment StudentRequirement.completedCount + 1!

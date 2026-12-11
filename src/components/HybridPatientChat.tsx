@@ -62,7 +62,7 @@ const STARTER_CHIPS: QuickChip[] = [
 const INITIAL_WELCOME_MESSAGE: ChatMessageItem = {
   id: "welcome-msg",
   role: "assistant",
-  text: "أهلاً بك في بوابة DentaMatch للعيادات التعليمية لطب الأسنان في بغداد (العلاج مجاني 100%). اكتب شكواك باللهجة العراقية أو استخدم الصوت أو أرفق صورة سن/أشعة، وسأساعدك بالفرز الأولي وحجز موعد فحص مبدئي (Screening) على شفت طالب موثّق الساعة 08:30 صباحاً.",
+  text: "أهلاً بك في بوابة DentaMatch للعيادات التعليمية لطب الأسنان في بغداد (العلاج مجاني 100%). اكتب شكواك باللهجة العراقية أو استخدم الصوت أو أرفق صورة سن/أشعة، وسأساعدك بالفرز الأولي وحجز موعد فحص مبدئي (Screening) على شفت طالب موثّق حسب جدول العيادة الثابت.",
   triageStage: "INTAKE",
   timestamp: new Date().toISOString(),
 };
@@ -77,8 +77,34 @@ const PROGRESS_STEPS = [
 const CLINICAL_LOADING_STAGES = [
   "جاري فحص علامات الطوارئ...",
   "تحليل الحالة وتحديد العيادة المناسبة...",
-  "مطابقة أقرب شفت ثابت (08:30)...",
+  "مطابقة أقرب شفت أكاديمي ثابت...",
 ] as const;
+
+function hasPlaceholderTemplate(value: string): boolean {
+  return /\[[^\]]+\]|\.{3}|…/.test(value);
+}
+
+/**
+ * Safe inline Markdown **Bold** renderer (pure JSX — NO dangerouslySetInnerHTML).
+ * Renders **text** as bold and strips any stray unmatched ** markers.
+ */
+function renderFormattedChatText(text: string, isUser: boolean) {
+  const parts = (text || "").split(/(\*\*[^*\n]+?\*\*)/g);
+  return parts.map((segment, idx) => {
+    if (segment.startsWith("**") && segment.endsWith("**") && segment.length > 4) {
+      return (
+        <strong
+          key={idx}
+          className={isUser ? "font-bold text-white" : "font-bold text-slate-950"}
+        >
+          {segment.slice(2, -2)}
+        </strong>
+      );
+    }
+    // Strip stray unmatched **
+    return <span key={idx}>{segment.replace(/\*\*/g, "")}</span>;
+  });
+}
 
 function getStepIndex(stage: string): number {
   if (stage === "BOOKED" || stage === "WAITLISTED") return 3;
@@ -154,6 +180,7 @@ export function HybridPatientChat({
   const [notice, setNotice] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const inputRef = useRef<HTMLInputElement | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const recognitionRef = useRef<BrowserSpeechRecognition | null>(null);
   const lastExternalIdRef = useRef<number | null>(null);
@@ -485,7 +512,7 @@ export function HybridPatientChat({
                   </div>
                 )}
 
-                <div>{msg.text}</div>
+                <div>{renderFormattedChatText(msg.text, isUser)}</div>
 
                 {msg.bookingTicket && (
                   <BookingTicketCard
@@ -529,7 +556,17 @@ export function HybridPatientChat({
                 key={`${chip.label}-${idx}`}
                 type="button"
                 disabled={isSending}
-                onClick={() => void sendMessage(chip.value)}
+                onClick={() => {
+                  if (hasPlaceholderTemplate(chip.value)) {
+                    setInputText(chip.value);
+                    setNotice("أكمل الفراغ داخل مربع النص أدناه ثم اضغط «إرسال».");
+                    window.setTimeout(() => {
+                      inputRef.current?.focus();
+                    }, 0);
+                  } else {
+                    void sendMessage(chip.value);
+                  }
+                }}
                 className="px-2.5 py-1.5 text-xs font-semibold bg-white text-[#0F172A] border border-slate-900 hover:bg-[#0D6E6E] hover:text-white hover:border-[#0D6E6E] disabled:opacity-50 transition-colors rounded-none text-right"
               >
                 {chip.label}
@@ -620,6 +657,7 @@ export function HybridPatientChat({
         </button>
 
         <input
+          ref={inputRef}
           type="text"
           value={inputText}
           onChange={(e) => setInputText(e.target.value)}

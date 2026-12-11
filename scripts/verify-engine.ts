@@ -19,10 +19,11 @@ import {
 import { clinicalOverrideReroute } from "../src/lib/engine/override";
 import { matchInstantWalkin } from "../src/lib/engine/walkin";
 import { calculateShiftPoolMetrics } from "../src/lib/engine/shiftPool";
+import { parseAgentJson } from "../src/lib/agent/orchestrator";
 import { seedDemoDatabase } from "../prisma/seed";
 
 async function runVerification() {
-  console.log("=== DentaMatch Stage 2 Deterministic Clinical Engine Verification (12 Rules) ===");
+  console.log("=== DentaMatch Deterministic Clinical Engine Verification (16 Rules) ===");
 
   await seedDemoDatabase(prisma);
 
@@ -42,16 +43,30 @@ async function runVerification() {
   assert.equal(ortho.allowed, false, "Assertion 2 FAILED: Orthodontics must be excluded");
   console.log("✔ [2/12] Ortho Exclusion PASSED");
 
-  // 3. Posterior Root Canal -> isLikelyNonIndicated = true
+  // 3. Posterior Root Canal -> isLikelyNonIndicated = true; Posterior Regular Filling -> ALLOWED (Y4_OPERATIVE)
   const posteriorEndo = evaluateClinicalRouting({
     category: ClinicalCategory.Y5_OPERATIVE_ENDO,
     toothRegion: ToothRegion.POSTERIOR,
     wantsRootCanal: true,
     age: 28,
   });
-  assert.equal(posteriorEndo.allowed, false, "Assertion 3 FAILED: Posterior endo must block");
-  assert.equal(posteriorEndo.isLikelyNonIndicated, true, "Assertion 3 FAILED: Non-indicated expected");
-  console.log("✔ [3/12] Posterior Root Canal Non-Indicated Warning PASSED");
+  assert.equal(posteriorEndo.allowed, false, "Assertion 3a FAILED: Posterior endo must block");
+  assert.equal(posteriorEndo.isLikelyNonIndicated, true, "Assertion 3a FAILED: Non-indicated expected");
+
+  const posteriorRegularFilling = evaluateClinicalRouting({
+    category: ClinicalCategory.Y5_OPERATIVE_ENDO,
+    toothRegion: ToothRegion.POSTERIOR,
+    wantsRootCanal: false,
+    age: 28,
+  });
+  assert.equal(posteriorRegularFilling.allowed, true, "Assertion 3b FAILED: Posterior regular filling must be ALLOWED");
+  assert.equal(
+    posteriorRegularFilling.resolvedCategory,
+    ClinicalCategory.Y4_OPERATIVE,
+    "Assertion 3b FAILED: Posterior regular filling must route to Y4_OPERATIVE"
+  );
+  assert.equal(posteriorRegularFilling.isLikelyNonIndicated, false, "Assertion 3b FAILED");
+  console.log("✔ [3/16] Posterior Root Canal (Non-Indicated) vs Posterior Regular Filling (Y4_OPERATIVE ALLOWED) PASSED");
 
   // 4. Pediatric Extraction -> Y5_PREVENTION (NEVER Y5_PEDO)
   const pedoExt = evaluateClinicalRouting({
@@ -244,10 +259,101 @@ async function runVerification() {
   assert.ok(poolMetrics.totalActiveChairs > 0 && poolMetrics.pools.length > 0, "Assertion 12d FAILED");
   console.log("✔ [12/12] Prostho Buffers (5/6), Pedo Mandatory IDs & Shift Pool Metrics PASSED");
 
+  // 13. LAB_REDO on 2026-12-14 yields EXACTLY 2026-12-21 (+7 days, NOT +14), and duplicate click is idempotent
+  await seedDemoDatabase(prisma);
+  await prisma.appointment.update({
+    where: { id: "appt-demo-prostho" },
+    data: {
+      status: AppointmentStatus.IN_TREATMENT,
+      scheduledDate: new Date("2026-12-14T08:30:00.000Z"),
+    },
+  });
+  const redoExact = await advanceTreatmentSession({
+    appointmentId: "appt-demo-prostho",
+    mode: "LAB_REDO",
+    expectedScheduledDate: "2026-12-14T08:30:00.000Z",
+    reason: "إعادة طبعة شمعية",
+    sessionId: "verify-engine-13",
+  });
+  assert.equal(
+    redoExact.appointment.scheduledDate.toISOString().slice(0, 10),
+    "2026-12-21",
+    "Assertion 13a FAILED: LAB_REDO on 2026-12-14 MUST yield 2026-12-21 (+7 days)"
+  );
+  // Simulate accidental rapid double-click with stale expectedScheduledDate
+  const redoDuplicateClick = await advanceTreatmentSession({
+    appointmentId: "appt-demo-prostho",
+    mode: "LAB_REDO",
+    expectedScheduledDate: "2026-12-14T08:30:00.000Z",
+    reason: "إعادة طبعة شمعية",
+    sessionId: "verify-engine-13",
+  });
+  assert.equal(
+    redoDuplicateClick.appointment.scheduledDate.toISOString().slice(0, 10),
+    "2026-12-21",
+    "Assertion 13b FAILED: Duplicate click MUST NOT shift +14 days to 2026-12-28!"
+  );
+  console.log("✔ [13/16] LAB_REDO Exact +7 Days (2026-12-14 -> 2026-12-21) & Double-Click Guard PASSED");
+
+  // 14. parseAgentJson cleanly repairs unquoted replyAr with ZERO English JSON key leaks & supplies NON_INDICATED chips
+  const malformedRaw = `{ "replyAr": عذراً، عيادات المرحلة الخامسة لا تستقبل حشوة جذر للطاحونة الخلفية., "quickChips": [], "triageStage": "NON_INDICATED", "bookingTicket": null }`;
+  const repaired = parseAgentJson(malformedRaw);
+  assert.ok(
+    repaired.replyAr.includes("عذراً، عيادات المرحلة الخامسة"),
+    "Assertion 14a FAILED: Must extract Arabic reply cleanly"
+  );
+  assert.ok(
+    !repaired.replyAr.includes("replyAr") &&
+      !repaired.replyAr.includes("quickChips") &&
+      !repaired.replyAr.includes("triageStage") &&
+      !repaired.replyAr.includes("{"),
+    `Assertion 14b FAILED: Raw JSON leaked into replyAr: ${repaired.replyAr}`
+  );
+  assert.equal(repaired.triageStage, "NON_INDICATED", "Assertion 14c FAILED: triageStage must parse as NON_INDICATED");
+  assert.ok(
+    repaired.quickChips.length >= 2,
+    "Assertion 14d FAILED: NON_INDICATED must always include helpful non-empty quickChips"
+  );
+  console.log("✔ [14/16] Bulletproof parseAgentJson Repair & Zero-Leak Guard PASSED");
+
+  // 15. Shift Pooling returns distinct clinic-scoped campusStandbyAvailable per university
+  await seedDemoDatabase(prisma);
+  const scopedPools = await calculateShiftPoolMetrics();
+  const baghdadPool = scopedPools.pools.find((p) => p.clinicId === "clinic-baghdad");
+  const mustansiriyahPool = scopedPools.pools.find((p) => p.clinicId === "clinic-mustansiriyah");
+  const farahidiPool = scopedPools.pools.find((p) => p.clinicId === "clinic-farahidi");
+  assert.equal(baghdadPool?.campusStandbyAvailable, 3, "Assertion 15a FAILED: Baghdad standby must be 3");
+  assert.equal(mustansiriyahPool?.campusStandbyAvailable, 2, "Assertion 15b FAILED: Mustansiriyah standby must be 2");
+  assert.equal(farahidiPool?.campusStandbyAvailable, 1, "Assertion 15c FAILED: Al-Farahidi standby must be 1");
+  console.log(
+    `✔ [15/16] Per-University Shift Pool Standby Filtering PASSED (Baghdad=${baghdadPool?.campusStandbyAvailable}, Mustansiriyah=${mustansiriyahPool?.campusStandbyAvailable}, Farahidi=${farahidiPool?.campusStandbyAvailable})`
+  );
+
+  // 16. All seeded appointment dates match their shift.dayOfWeek on the real calendar
+  const seededAppts = await prisma.appointment.findMany({
+    include: { shift: true },
+  });
+  const DAY_NAMES_UTC = ["الأحد", "الإثنين", "الثلاثاء", "الأربعاء", "الخميس", "الجمعة", "السبت"];
+  assert.ok(seededAppts.length >= 4, "Assertion 16a FAILED: Seeded appointments required");
+  for (const a of seededAppts) {
+    const actualDow = new Date(a.scheduledDate).getUTCDay();
+    assert.equal(
+      actualDow,
+      a.shift.dayOfWeek,
+      `Assertion 16b FAILED: Appointment ${a.id} scheduledDate (${a.scheduledDate.toISOString().slice(0, 10)}) is ${DAY_NAMES_UTC[actualDow]} (dow=${actualDow}) != shift.dayOfWeek (${a.shift.dayLabelAr}, dow=${a.shift.dayOfWeek})`
+    );
+    assert.equal(
+      DAY_NAMES_UTC[actualDow],
+      a.shift.dayLabelAr,
+      `Assertion 16c FAILED: Arabic weekday label mismatch on ${a.id}`
+    );
+  }
+  console.log(`✔ [16/16] Calendar-Accurate Seed Dates Verified (${seededAppts.length}/${seededAppts.length} exact weekday matches) PASSED`);
+
   // Restore clean seeded demo state
   const restored = await seedDemoDatabase(prisma);
   console.log("✔ Clean demo state restored:", restored);
-  console.log("=== ALL 12 DETERMINISTIC ENGINE ASSERTIONS PASSED ===");
+  console.log("=== ALL 16 DETERMINISTIC ENGINE ASSERTIONS PASSED ===");
 }
 
 runVerification()

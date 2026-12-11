@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   Calendar,
@@ -27,6 +27,7 @@ import {
   DAYS_AR,
   ELIGIBILITY_AR,
 } from "@/lib/clinicalLabels";
+import { formatVisitorsAr } from "@/lib/arabicPlural";
 
 interface ClinicItem {
   id: string;
@@ -147,6 +148,7 @@ export default function StudentDashboardPage() {
   const [caseTab, setCaseTab] = useState<"screening" | "treatment">("screening");
   const [loading, setLoading] = useState<boolean>(true);
   const [actionBusy, setActionBusy] = useState<string | null>(null);
+  const sessionActionLockRef = useRef<Set<string>>(new Set());
   const [banner, setBanner] = useState<{
     type: "success" | "warning" | "error";
     title: string;
@@ -296,8 +298,12 @@ export default function StudentDashboardPage() {
 
   const handleSessionAction = async (
     apptId: string,
-    mode: "NEXT_SESSION" | "LAB_REDO" | "COMPLETE_TREATMENT"
+    mode: "NEXT_SESSION" | "LAB_REDO" | "COMPLETE_TREATMENT",
+    expectedScheduledDate?: string
   ) => {
+    // Synchronous ref lock prevents double-click / double-submit (+14d bug protection)
+    if (sessionActionLockRef.current.has(apptId) || actionBusy === apptId) return;
+    sessionActionLockRef.current.add(apptId);
     setActionBusy(apptId);
     setBanner(null);
     try {
@@ -306,6 +312,7 @@ export default function StudentDashboardPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           mode,
+          expectedScheduledDate,
           reason:
             mode === "LAB_REDO"
               ? "إعادة طبعة / تعديل عمل المختبر (+7 أيام على نفس الشفت الثابت)"
@@ -332,6 +339,7 @@ export default function StudentDashboardPage() {
         detail: err instanceof Error ? err.message : "خطأ غير متوقع",
       });
     } finally {
+      sessionActionLockRef.current.delete(apptId);
       setActionBusy(null);
     }
   };
@@ -684,7 +692,7 @@ export default function StudentDashboardPage() {
 
               <div className="flex items-center gap-1.5 text-xs text-slate-600 border border-slate-300 px-3 py-2 bg-[#F8F9FA]">
                 <ShieldCheck className="w-4 h-4 text-[#0D6E6E]" />
-                <span>شفتات ثابتة 08:30</span>
+                <span>شفتات أكاديمية ثابتة</span>
               </div>
             </div>
           </div>
@@ -746,7 +754,7 @@ export default function StudentDashboardPage() {
                           {shift.startTime} – {shift.endTime}
                         </td>
                         <td className="p-3 tabular-nums font-bold">
-                          {shift.maxPatientsPerShift} مراجع
+                          {formatVisitorsAr(shift.maxPatientsPerShift)}
                         </td>
                         <td className="p-3">
                           <span className="px-2 py-0.5 bg-[#0D6E6E]/10 text-[#0D6E6E] border border-[#0D6E6E] font-bold">
@@ -1057,7 +1065,9 @@ export default function StudentDashboardPage() {
                             <button
                               type="button"
                               disabled={actionBusy === appt.id || appt.sessionNumber >= appt.totalPlannedSessions}
-                              onClick={() => void handleSessionAction(appt.id, "NEXT_SESSION")}
+                              onClick={() =>
+                                void handleSessionAction(appt.id, "NEXT_SESSION", appt.scheduledDate)
+                              }
                               className="px-3 py-2 text-xs font-bold bg-white hover:bg-slate-900 hover:text-white text-[#0F172A] border border-slate-900 rounded-none disabled:opacity-40"
                             >
                               جدولة الجلسة القادمة (+7 أيام)
@@ -1066,10 +1076,14 @@ export default function StudentDashboardPage() {
                             <button
                               type="button"
                               disabled={actionBusy === appt.id}
-                              onClick={() => void handleSessionAction(appt.id, "LAB_REDO")}
+                              onClick={() =>
+                                void handleSessionAction(appt.id, "LAB_REDO", appt.scheduledDate)
+                              }
                               className="px-3 py-2 text-xs font-bold bg-[#B45309]/10 hover:bg-[#B45309] hover:text-white text-[#B45309] border border-[#B45309] rounded-none disabled:opacity-50"
                             >
-                              إعادة الجلسة / خطأ مختبر (Lab Redo)
+                              {actionBusy === appt.id
+                                ? "جارٍ التحديث..."
+                                : "إعادة الجلسة / خطأ مختبر (Lab Redo)"}
                             </button>
 
                             <button

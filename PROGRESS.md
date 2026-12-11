@@ -30,3 +30,20 @@
   - **Non-Blocking Batched Telemetry, Parallel Tools & Lean DB I/O (`src/lib/engine/logger.ts`, `matching.ts`, `booking.ts`, `src/lib/agent/tools.ts`, `orchestrator.ts`):** Replaced serial hot-path `AgentLog` writes and trailing `findMany` with in-memory `pendingLogs[]` flushed in ONE batched `prisma.agentLog.createMany()` inside Next.js 16 `after()`; executed multi-tool turns concurrently via `Promise.all`; trimmed Gemini prompt history to last 8 turns + compact state; eliminated redundant `classify_and_check_safety` calls; added zero-latency post-booking short-circuit; switched Prisma queries to lean `select` (excluding `imageBase64`/`xrayBase64`/`idCardImageUrl`); hardened deterministic anti-hallucination full-name guard and automatic HITL persistence for uploaded clinical images.
   - **Region Alignment, Pre-Warm & Chat UX (`vercel.json`, `src/app/api/health/route.ts`, `src/components/HybridPatientChat.tsx`):** Pinned Vercel functions to `fra1` (matching Neon `eu-central-1`), added `GET /api/health` (`SELECT 1`, drops DB latency `720–1,238 ms` cold → `84–111 ms` warm), wired silent mount pre-warm, ref-locked optimistic 0ms user bubbles, and progressive Arabic clinical status cycling.
   - **Zero-Regression Gate:** `npx tsc --noEmit` (0 errors), `npm run build` (0 errors, 0 warnings), `verify-engine.ts` (**12/12 PASS**), `verify-live-agent.ts` (**6/6 PASS on 100% live `gemini-3.5-flash-lite`, total suite `28.7s`**). Measured live `/api/chat`: Emergency pre-gate **`790 ms`**, Iraqi intake **`2,800 ms`**, parallel shift search **`3,378 ms`**, multimodal PNG + HITL **`4,396 ms`** (avg **`3,525 ms`** vs **`59,548 ms+`** baseline).
+
+---
+
+## Pre-UI-Overhaul Precision Bugfix & Clinical Accuracy Pass (11 Fixes)
+- [x] **All 11 QA & Medical Accuracy Fixes Verified:**
+  1. 3-layer `parseAgentJson()` repair & anti-leak sanitizer (`src/lib/agent/orchestrator.ts`) with guaranteed non-empty `NON_INDICATED` chips.
+  2. Exact shift time truthfulness across `prompts.ts`, `orchestrator.ts`, `tools.ts`, `clinicalRules.ts`, and `HybridPatientChat.tsx` (zero hardcoded `08:30` mismatches).
+  3. Posterior Regular Filling (`Y4_OPERATIVE` ALLOWED + Screening/X-ray note) separated cleanly from Posterior Root Canal (`NON_INDICATED`).
+  4. Accurate Iraqi mobile validation (`077`/`078`/`079`/`075`, 11 digits) and clean pediatric wording (`لعيادة طب أسنان الأطفال:`).
+  5. Idempotent `LAB_REDO` +7 days exact UTC date math (`addExactDaysUtc` + server `expectedScheduledDate` guard + client `sessionActionLockRef` — eliminates `+14d` jump).
+  6. Truthful patient-side cancel feedback (`BookingTicketCard.tsx`), explicit `promoted`/`promotedPatientName`/`messageAr` response on `/api/appointments/[id]/cancel`, and seeded `Y5_ORAL_MEDICINE` waitlist entries for live Auto-Backfill promotion.
+  7. Clinic-scoped `ON_CAMPUS_STANDBY` filtering in `shiftPool.ts` (Baghdad=3, Mustansiriyah=2, Al-Farahidi=1).
+  8. Calendar-accurate seeded appointment dates dynamically bound to each shift's `dayOfWeek`.
+  9. Pure JSX inline Markdown `**Bold**` renderer in `HybridPatientChat.tsx` (zero `dangerouslySetInnerHTML`, zero raw asterisks).
+  10. Placeholder `[...]` Quick-Chip detection filling & focusing the chat input instead of auto-submitting.
+  11. Medically accurate Mission Control Trap #2 (`2) حشوة جذر لسن خلفي (Non-Indicated)`) + proper Arabic pluralization helper (`src/lib/arabicPlural.ts`) across `/student`, `/admin`, `/demo`, and `BookingTicketCard.tsx`.
+- [x] **Verification Gate:** `prisma generate` + `prisma db push` + `db:seed` (exit 0), `tsc --noEmit` (0 errors), `npm run build` (0 errors, 0 warnings), `verify-engine.ts` (**16/16 PASS**), `verify-live-agent.ts` (**6/6 PASS** on live `gemini-3.5-flash-lite`), live posterior filling (`3,040 ms`, `SHIFT_SELECTION`, `10:30` exact) & posterior endo trap (`1,687 ms`, `NON_INDICATED`, 3 chips, zero JSON leak), demo DB restored cleanly.

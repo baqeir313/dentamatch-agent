@@ -37,7 +37,14 @@ export async function POST(
       sessionId: parsed.data.sessionId ?? null,
     });
 
-    return NextResponse.json(result, { status: 200 });
+    return NextResponse.json(
+      {
+        ...result,
+        promotedPatientName: result.promotedAppointment?.patientName ?? null,
+        messageAr: result.notificationAr,
+      },
+      { status: 200 }
+    );
   } catch (error) {
     console.error("[POST /api/appointments/[id]/cancel] Error:", error);
     return NextResponse.json(
