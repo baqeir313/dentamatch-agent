@@ -141,6 +141,36 @@ async function compressIdImage(file: File): Promise<string> {
   });
 }
 
+const INACTIVE_APPT_STATUSES = new Set([
+  "CANCELLED_BY_PATIENT",
+  "CANCELLED_BY_STUDENT",
+  "NO_SHOW",
+  "REROUTED",
+]);
+
+function getAppointmentSortRank(status: string): number {
+  switch (status) {
+    case "IN_TREATMENT":
+      return 0;
+    case "CONFIRMED":
+      return 1;
+    case "SCHEDULED":
+      return 2;
+    case "COMPLETED":
+      return 3;
+    default:
+      return 4;
+  }
+}
+
+function sortStudentAppointments(list: StudentAppointmentItem[]): StudentAppointmentItem[] {
+  return [...list].sort((a, b) => {
+    const rankDiff = getAppointmentSortRank(a.status) - getAppointmentSortRank(b.status);
+    if (rankDiff !== 0) return rankDiff;
+    return new Date(a.scheduledDate).getTime() - new Date(b.scheduledDate).getTime();
+  });
+}
+
 export default function StudentDashboardPage() {
   const [students, setStudents] = useState<StudentRecord[]>([]);
   const [clinics, setClinics] = useState<ClinicItem[]>([]);
@@ -227,11 +257,11 @@ export default function StudentDashboardPage() {
   const currentStudent =
     students.find((s) => s.id === selectedStudentId) ?? students[0] ?? null;
 
-  const screeningAppointments = (currentStudent?.appointments ?? []).filter(
-    (a) => a.status !== "IN_TREATMENT"
+  const screeningAppointments = sortStudentAppointments(
+    (currentStudent?.appointments ?? []).filter((a) => a.status !== "IN_TREATMENT")
   );
-  const activeTreatmentAppointments = (currentStudent?.appointments ?? []).filter(
-    (a) => a.status === "IN_TREATMENT"
+  const activeTreatmentAppointments = sortStudentAppointments(
+    (currentStudent?.appointments ?? []).filter((a) => a.status === "IN_TREATMENT")
   );
 
   const handleTogglePrivacy = async () => {
@@ -399,13 +429,18 @@ export default function StudentDashboardPage() {
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "فشل التجاوز السريري");
+      const isSameClinicAndDay = Boolean(data.sameClinic && data.sameDay);
       setBanner({
-        type: "success",
-        title: data.sameDayCrossStageHandoff
-          ? "تحويل فوري بنفس اليوم بين المراحل (Y5 → Y4 Same-Day Handoff)!"
-          : overrideMode === "REROUTE"
-          ? "تم تنفيذ إعادة التوجيه السريري وتعويض الكرسي"
-          : "تم تسجيل عدم المطابقة (Non-Indicated) وتفعيل التعويض التلقائي",
+        type:
+          overrideMode === "REROUTE" && !isSameClinicAndDay
+            ? "warning"
+            : "success",
+        title:
+          overrideMode === "REROUTE"
+            ? isSameClinicAndDay
+              ? "تم التحويل الفوري بنفس الكلية ونفس اليوم"
+              : "تنبيه: تم التحويل لجامعة/يوم بديل لعدم توفر كرسي شاغر بنفس الكلية واليوم"
+            : "تم تسجيل عدم المطابقة (Non-Indicated) وتفعيل التعويض التلقائي",
         detail: data.summaryAr,
       });
       setOverrideTarget(null);
@@ -751,7 +786,9 @@ export default function StudentDashboardPage() {
                         </td>
                         <td className="p-3 font-bold">{shift.dayLabelAr}</td>
                         <td className="p-3 font-mono tabular-nums">
-                          {shift.startTime} – {shift.endTime}
+                          <span dir="ltr" className="inline-block tabular-nums">
+                            {shift.startTime}–{shift.endTime}
+                          </span>
                         </td>
                         <td className="p-3 tabular-nums font-bold">
                           {formatVisitorsAr(shift.maxPatientsPerShift)}
@@ -819,8 +856,14 @@ export default function StudentDashboardPage() {
                     {screeningAppointments.map((appt) => {
                       const isActive =
                         appt.status === "SCHEDULED" || appt.status === "CONFIRMED";
+                      const isInactive = INACTIVE_APPT_STATUSES.has(appt.status);
                       return (
-                        <div key={appt.id} className="p-4 space-y-3">
+                        <div
+                          key={appt.id}
+                          className={`p-4 space-y-3 ${
+                            isInactive ? "opacity-65 bg-slate-50" : ""
+                          }`}
+                        >
                           {/* AI-First -> Human Escalation Banner */}
                           {isActive && appt.humanEscalationRequired && (
                             <div className="p-2.5 bg-amber-50 border-2 border-[#B45309] flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -898,8 +941,15 @@ export default function StudentDashboardPage() {
                                 <span>المنطقة: {appt.patient.districtAr}</span>
                                 <span>الهاتف: {appt.patient.phone}</span>
                                 <span>
-                                  الشفت: {appt.shift.dayLabelAr} {appt.shift.startTime}–{appt.shift.endTime} (
-                                  {appt.scheduledDate.slice(0, 10)})
+                                  الشفت: {appt.shift.dayLabelAr}{" "}
+                                  <span dir="ltr" className="inline-block tabular-nums">
+                                    {appt.shift.startTime}–{appt.shift.endTime}
+                                  </span>{" "}
+                                  (
+                                  <span dir="ltr" className="inline-block tabular-nums">
+                                    {appt.scheduledDate.slice(0, 10)}
+                                  </span>
+                                  )
                                 </span>
                                 <span>
                                   الجلسات المتوقعة: <strong>{appt.totalPlannedSessions}</strong>
@@ -1050,7 +1100,18 @@ export default function StudentDashboardPage() {
                                 العيادة: <strong>{CATEGORY_LABELS_AR[appt.shift.category] ?? appt.shift.category}</strong>
                               </span>
                               <span>
-                                الموعد القادم: <strong>{appt.shift.dayLabelAr} {appt.scheduledDate.slice(0, 10)}</strong> ({appt.shift.startTime}–{appt.shift.endTime})
+                                الموعد القادم:{" "}
+                                <strong>
+                                  {appt.shift.dayLabelAr}{" "}
+                                  <span dir="ltr" className="inline-block tabular-nums">
+                                    {appt.scheduledDate.slice(0, 10)}
+                                  </span>
+                                </strong>{" "}
+                                (
+                                <span dir="ltr" className="inline-block tabular-nums">
+                                  {appt.shift.startTime}–{appt.shift.endTime}
+                                </span>
+                                )
                               </span>
                               <span>الهاتف: {appt.patient.phone}</span>
                             </div>
@@ -1174,7 +1235,7 @@ export default function StudentDashboardPage() {
               </div>
 
               <div className="bg-[#F8F9FA] border border-slate-200 p-2.5 text-[11px] text-slate-600">
-                عند خفض الحالة من المرحلة الخامسة إلى الرابعة، يبحث المحرك أولاً عن طالب مرحلة رابعة في <strong>نفس الكلية ونفس اليوم</strong> (شفت 10:30) لتحويل المريض خلال 30–60 دقيقة بدلاً من تأجيله أسبوعاً، ويعوّض كرسيك تلقائياً.
+                عند خفض الحالة من المرحلة الخامسة إلى الرابعة، يبحث المحرك أولاً عن طالب مرحلة رابعة في <strong>نفس الكلية ونفس اليوم</strong> (شفت <span dir="ltr" className="inline-block tabular-nums font-bold">10:30–13:00</span>) لتحويل المريض خلال 30–60 دقيقة بدلاً من تأجيله أسبوعاً، ويعوّض كرسيك تلقائياً.
               </div>
 
               <div className="flex justify-end gap-2 pt-2 border-t border-slate-200">

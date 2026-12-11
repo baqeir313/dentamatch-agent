@@ -479,7 +479,14 @@ export default function DemoMissionControlPage() {
 
                       <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] text-slate-600 tabular-nums">
                         <span>
-                          {a.shift.dayLabelAr} {a.shift.startTime}–{a.shift.endTime}
+                          {a.shift.dayLabelAr}{" "}
+                          <span dir="ltr" className="inline-block tabular-nums font-semibold">
+                            {a.scheduledDate.slice(0, 10)}
+                          </span>{" "}
+                          •{" "}
+                          <span dir="ltr" className="inline-block tabular-nums">
+                            {a.shift.startTime}–{a.shift.endTime}
+                          </span>
                         </span>
                         <span
                           className={`font-bold ${

@@ -56,6 +56,11 @@ export async function clinicalOverrideReroute(input: ClinicalOverrideInput) {
       backfill: null,
       reroutedAppointmentId: null,
       sameDayCrossStageHandoff: false,
+      sameClinic: true,
+      sameDay: true,
+      targetClinicNameAr: appt.student.clinic.nameAr,
+      targetDayLabelAr: appt.shift.dayLabelAr,
+      targetTimeRange: `${appt.shift.startTime}–${appt.shift.endTime}`,
     };
   }
 
@@ -113,6 +118,11 @@ export async function clinicalOverrideReroute(input: ClinicalOverrideInput) {
       backfill,
       reroutedAppointmentId: null,
       sameDayCrossStageHandoff: false,
+      sameClinic: false,
+      sameDay: false,
+      targetClinicNameAr: null,
+      targetDayLabelAr: null,
+      targetTimeRange: null,
     };
   }
 
@@ -145,26 +155,52 @@ export async function clinicalOverrideReroute(input: ClinicalOverrideInput) {
     },
   });
 
-  let sameDayCrossStageHandoff = false;
-  let matches = isY5ToY4Downgrade
-    ? await findMatchingStudents({
-        category: input.actualCategory,
-        patientDistrictAr: appt.patient.districtAr,
-        patientAge: appt.patient.age,
-        isChild: appt.triageCase.isChild,
-        exactClinicId: appt.student.clinicId,
-        exactDayOfWeek: appt.shift.dayOfWeek,
-        minStartTime: appt.shift.startTime,
-        targetExactDate: new Date(appt.scheduledDate),
-        excludeStudentId: appt.studentId,
-        limit: 3,
-      })
-    : [];
+  // STRICT 3-TIER PRIORITY CASCADE:
+  // Tier 1: EXACT SAME CLINIC + EXACT SAME DAY (preferring later shift same day, then any open same-day shift)
+  // Tier 2: EXACT SAME CLINIC, another open day
+  // Tier 3: Cross-university fallback preferring original clinic
+  let matches = await findMatchingStudents({
+    category: input.actualCategory,
+    patientDistrictAr: appt.patient.districtAr,
+    patientAge: appt.patient.age,
+    isChild: appt.triageCase.isChild,
+    exactClinicId: appt.student.clinicId,
+    exactDayOfWeek: appt.shift.dayOfWeek,
+    minStartTime: appt.shift.startTime,
+    targetExactDate: new Date(appt.scheduledDate),
+    excludeStudentId: appt.studentId,
+    limit: 3,
+  });
 
-  if (matches.length > 0) {
-    sameDayCrossStageHandoff = true;
-  } else {
-    // Fallback to best match preferring the same clinic
+  if (matches.length === 0) {
+    matches = await findMatchingStudents({
+      category: input.actualCategory,
+      patientDistrictAr: appt.patient.districtAr,
+      patientAge: appt.patient.age,
+      isChild: appt.triageCase.isChild,
+      exactClinicId: appt.student.clinicId,
+      exactDayOfWeek: appt.shift.dayOfWeek,
+      targetExactDate: new Date(appt.scheduledDate),
+      excludeStudentId: appt.studentId,
+      limit: 3,
+    });
+  }
+
+  if (matches.length === 0) {
+    // Tier 2: Same clinic, another open day
+    matches = await findMatchingStudents({
+      category: input.actualCategory,
+      patientDistrictAr: appt.patient.districtAr,
+      patientAge: appt.patient.age,
+      isChild: appt.triageCase.isChild,
+      exactClinicId: appt.student.clinicId,
+      excludeStudentId: appt.studentId,
+      limit: 3,
+    });
+  }
+
+  if (matches.length === 0) {
+    // Tier 3: Fallback across other clinics preferring the original clinic
     matches = await findMatchingStudents({
       category: input.actualCategory,
       patientDistrictAr: appt.patient.districtAr,
@@ -178,9 +214,22 @@ export async function clinicalOverrideReroute(input: ClinicalOverrideInput) {
 
   let reroutedAppointmentId: string | null = null;
   let rerouteDetailAr = "";
+  let sameClinic = false;
+  let sameDay = false;
+  let sameDayCrossStageHandoff = false;
+  let targetClinicNameAr: string | null = null;
+  let targetDayLabelAr: string | null = null;
+  let targetTimeRange: string | null = null;
 
   if (matches.length > 0) {
     const best = matches[0];
+    sameClinic = best.clinicId === appt.student.clinicId;
+    sameDay = best.dayOfWeek === appt.shift.dayOfWeek;
+    sameDayCrossStageHandoff = sameClinic && sameDay && isY5ToY4Downgrade;
+    targetClinicNameAr = best.clinicNameAr;
+    targetDayLabelAr = best.dayLabelAr;
+    targetTimeRange = `${best.startTime}–${best.endTime}`;
+
     const newAppt = await bookScreeningAppointment({
       triageCaseId: appt.triageCaseId,
       patientId: appt.patientId,
@@ -191,9 +240,10 @@ export async function clinicalOverrideReroute(input: ClinicalOverrideInput) {
       sessionId: input.sessionId ?? null,
     });
     reroutedAppointmentId = newAppt.id;
-    rerouteDetailAr = sameDayCrossStageHandoff
-      ? `تحويل فوري بنفس اليوم بين المراحل (Y5 → Y4 Same-Day Handoff): تم تحويل المريض ${appt.patient.fullName} في نفس الكلية (${best.clinicNameAr}) إلى الطالب ${best.studentName} في شفت الساعة ${best.startTime}–${best.endTime} اليوم نفسه (انتظار 30–60 دقيقة بدلاً من تأجيله أسبوعاً).`
-      : `تم تحويل المريض ${appt.patient.fullName} تلقائياً إلى الطالب ${best.studentName} (${best.clinicNameAr} — ${best.dayLabelAr} ${best.startTime}–${best.endTime}).`;
+    rerouteDetailAr =
+      sameClinic && sameDay
+        ? `تحويل فوري بنفس الكلية ونفس اليوم${isY5ToY4Downgrade ? " (Y5 → Y4 Same-Day Handoff)" : ""}: تم تحويل المريض ${appt.patient.fullName} داخل ${best.clinicNameAr} إلى الطالب ${best.studentName} يوم ${best.dayLabelAr} (${targetTimeRange}) دون تأجيله أسبوعاً.`
+        : `تم تحويل المريض ${appt.patient.fullName} إلى الطالب ${best.studentName} (${best.clinicNameAr} — ${best.dayLabelAr} ${targetTimeRange}).`;
   } else {
     const wl = await enqueuePatientToWaitlist({
       triageCaseId: appt.triageCaseId,
@@ -227,7 +277,12 @@ export async function clinicalOverrideReroute(input: ClinicalOverrideInput) {
       decision: "REROUTE",
       originalAppointmentId: appt.id,
       actualCategory: input.actualCategory,
+      sameClinic,
+      sameDay,
       sameDayCrossStageHandoff,
+      targetClinicNameAr,
+      targetDayLabelAr,
+      targetTimeRange,
       reroutedAppointmentId,
       backfillPromoted: backfill.promoted,
       promotedPatient: backfill.promotedAppointment?.patientName ?? null,
@@ -242,5 +297,10 @@ export async function clinicalOverrideReroute(input: ClinicalOverrideInput) {
     backfill,
     reroutedAppointmentId,
     sameDayCrossStageHandoff,
+    sameClinic,
+    sameDay,
+    targetClinicNameAr,
+    targetDayLabelAr,
+    targetTimeRange,
   };
 }

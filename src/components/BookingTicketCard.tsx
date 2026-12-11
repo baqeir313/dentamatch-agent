@@ -192,7 +192,10 @@ export function BookingTicketCard({
           <div>
             <div className="text-[11px] text-slate-500">يوم الشفت الثابت والتاريخ</div>
             <div className="font-bold tabular-nums">
-              {ticket.dayLabelAr} — {ticket.scheduledDate}
+              {ticket.dayLabelAr} —{" "}
+              <span dir="ltr" className="inline-block tabular-nums">
+                {ticket.scheduledDate}
+              </span>
             </div>
           </div>
         </div>
@@ -202,7 +205,10 @@ export function BookingTicketCard({
           <div>
             <div className="text-[11px] text-slate-500">الوقت الثابت والجلسات المتوقعة</div>
             <div className="font-bold tabular-nums">
-              {ticket.timeRange} ({formatSessionsAr(ticket.estimatedSessions)})
+              <span dir="ltr" className="inline-block tabular-nums">
+                {ticket.timeRange}
+              </span>{" "}
+              ({formatSessionsAr(ticket.estimatedSessions)})
             </div>
           </div>
         </div>

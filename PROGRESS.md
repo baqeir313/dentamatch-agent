@@ -47,3 +47,15 @@
   10. Placeholder `[...]` Quick-Chip detection filling & focusing the chat input instead of auto-submitting.
   11. Medically accurate Mission Control Trap #2 (`2) حشوة جذر لسن خلفي (Non-Indicated)`) + proper Arabic pluralization helper (`src/lib/arabicPlural.ts`) across `/student`, `/admin`, `/demo`, and `BookingTicketCard.tsx`.
 - [x] **Verification Gate:** `prisma generate` + `prisma db push` + `db:seed` (exit 0), `tsc --noEmit` (0 errors), `npm run build` (0 errors, 0 warnings), `verify-engine.ts` (**16/16 PASS**), `verify-live-agent.ts` (**6/6 PASS** on live `gemini-3.5-flash-lite`), live posterior filling (`3,040 ms`, `SHIFT_SELECTION`, `10:30` exact) & posterior endo trap (`1,687 ms`, `NON_INDICATED`, 3 chips, zero JSON leak), demo DB restored cleanly.
+
+---
+
+## Final 6 Surgical Fixes (Pre-UI-Overhaul)
+- [x] **All 6 Fixes Verified:**
+  1. **Same-Session Verified Phone/Name Reuse (`orchestrator.ts`, `tools.ts`, `prompts.ts`):** Persists & hydrates `patientPhone`, `patientFullName`, `patientAge`, `patientDistrictAr` across session turns; rebooking after cancellation cleanly reuses the verified session phone & binds the newly requested shift without format errors (verified live: Tuesday book -> cancel -> Wednesday rebook in `2,904 ms` without repeating phone).
+  2. **True Same-Clinic & Same-Day `Y5 -> Y4` Override (`prisma/seed.ts`, `override.ts`, `student/page.tsx`):** Added verified Year 4 Al-Farahidi student (`ياسر كريم العاني`, Tuesday `10:30–13:00` covering `Y4_OPERATIVE`/`Y4_SCALING`/`Y4_EXTRACTION`), strict 3-tier clinic/day cascade returning `{ sameClinic, sameDay, targetClinicNameAr, targetDayLabelAr, targetTimeRange }`, and conditional green/amber feedback banners in `/student`.
+  3. **RTL Shift Time Direction (`BookingTicketCard.tsx`, `/student`, `/demo`):** Wrapped all shift time ranges (`08:30–11:00`, `10:30–13:00`) and ISO dates in `<span dir="ltr" className="inline-block tabular-nums">` so times never flip in Arabic RTL.
+  4. **Student Dashboard Active-First Sorting (`student/page.tsx`):** Sorted `IN_TREATMENT`/`CONFIRMED`/`SCHEDULED` above `COMPLETED` and pushed inactive (`CANCELLED_*`, `NO_SHOW`, `REROUTED`) to the bottom with muted styling (`opacity-65 bg-slate-50`).
+  5. **Calendar-Accurate `حيدر جاسم الشمري` Date (`prisma/seed.ts`, `/demo`):** Verified Monday `2026-12-14` strictly (zero `2026-12-09`) with explicit UTC date rendering on `/demo`.
+  6. **Strict Mandatory Age Gate for `Y5_PEDO` & `Y5_PREVENTION` (`tools.ts`, `orchestrator.ts`, `prompts.ts`):** Hard-rejects shift search & booking with `MANDATORY_AGE_REQUIRED` whenever explicit user numeric age is missing.
+- [x] **Verification Gate:** `prisma db push && npm run db:seed` (exit 0), `tsc --noEmit` (0 errors), `npm run build` (0 errors, 0 warnings), `verify-engine.ts` (**19/19 PASS**), `verify-live-agent.ts` (**6/6 PASS** on live Gemini, ZERO fallback), live same-session rebook test (**PASS**, `2,904 ms`), clean demo state restored via `/api/demo/reset`.

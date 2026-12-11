@@ -20,10 +20,11 @@ import { clinicalOverrideReroute } from "../src/lib/engine/override";
 import { matchInstantWalkin } from "../src/lib/engine/walkin";
 import { calculateShiftPoolMetrics } from "../src/lib/engine/shiftPool";
 import { parseAgentJson } from "../src/lib/agent/orchestrator";
+import { executeAgentTool } from "../src/lib/agent/tools";
 import { seedDemoDatabase } from "../prisma/seed";
 
 async function runVerification() {
-  console.log("=== DentaMatch Deterministic Clinical Engine Verification (16 Rules) ===");
+  console.log("=== DentaMatch Deterministic Clinical Engine Verification (19 Rules) ===");
 
   await seedDemoDatabase(prisma);
 
@@ -348,12 +349,95 @@ async function runVerification() {
       `Assertion 16c FAILED: Arabic weekday label mismatch on ${a.id}`
     );
   }
-  console.log(`✔ [16/16] Calendar-Accurate Seed Dates Verified (${seededAppts.length}/${seededAppts.length} exact weekday matches) PASSED`);
+  console.log(`✔ [16/19] Calendar-Accurate Seed Dates Verified (${seededAppts.length}/${seededAppts.length} exact weekday matches) PASSED`);
+
+  // 17. Rerouting "حسين علي الزبيدي" (Al-Farahidi, Tuesday) lands on Year 4 at Al-Farahidi on Tuesday (sameClinic: true, sameDay: true)
+  const husseinOverride = await clinicalOverrideReroute({
+    appointmentId: "appt-demo-farahidi-hussein",
+    decision: "REROUTE",
+    actualCategory: ClinicalCategory.Y4_OPERATIVE,
+    reviewerNotes: "تحويل فوري لحشوة عادية بالرابعة في جامعة الفراهيدي يوم الثلاثاء",
+    sessionId: "verify-engine-17",
+  });
+  assert.equal(
+    husseinOverride.sameClinic,
+    true,
+    "Assertion 17a FAILED: حسين علي الزبيدي MUST stay at Al-Farahidi University (sameClinic: true)"
+  );
+  assert.equal(
+    husseinOverride.sameDay,
+    true,
+    "Assertion 17b FAILED: حسين علي الزبيدي MUST stay on Tuesday (sameDay: true)"
+  );
+  assert.ok(
+    husseinOverride.targetClinicNameAr?.includes("الفراهيدي"),
+    `Assertion 17c FAILED: Expected Al-Farahidi, got ${husseinOverride.targetClinicNameAr}`
+  );
+  assert.equal(
+    husseinOverride.targetDayLabelAr,
+    "الثلاثاء",
+    `Assertion 17d FAILED: Expected الثلاثاء, got ${husseinOverride.targetDayLabelAr}`
+  );
+  console.log(
+    `✔ [17/19] Al-Farahidi Tuesday Y5 -> Y4 Same-Clinic Same-Day Override PASSED (${husseinOverride.targetClinicNameAr}, ${husseinOverride.targetDayLabelAr} ${husseinOverride.targetTimeRange})`
+  );
+
+  // 18. "حيدر جاسم الشمري" appointment date is strictly Monday 2026-12-14 (zero 2026-12-09)
+  await seedDemoDatabase(prisma);
+  const haiderAppt = await prisma.appointment.findUniqueOrThrow({
+    where: { id: "appt-demo-primary-endo" },
+    include: { patient: true, shift: true },
+  });
+  const haiderDateStr = haiderAppt.scheduledDate.toISOString().slice(0, 10);
+  assert.equal(haiderAppt.patient.fullName, "حيدر جاسم الشمري", "Assertion 18a FAILED");
+  assert.notEqual(haiderDateStr, "2026-12-09", "Assertion 18b FAILED: Must NOT be Wednesday 2026-12-09!");
+  assert.equal(haiderDateStr, "2026-12-14", `Assertion 18c FAILED: Expected Monday 2026-12-14, got ${haiderDateStr}`);
+  assert.equal(haiderAppt.scheduledDate.getUTCDay(), 1, "Assertion 18d FAILED: Must be UTC Monday (1)");
+  console.log(`✔ [18/19] حيدر جاسم الشمري Exact Monday Date Verified (${haiderAppt.shift.dayLabelAr} ${haiderDateStr}) PASSED`);
+
+  // 19. Strict Mandatory Age Gate: Y5_PEDO and Y5_PREVENTION reject shift search & booking when explicit patientAge is missing
+  const pedoShiftNoAge = await executeAgentTool(
+    "get_available_fixed_shifts",
+    {
+      category: ClinicalCategory.Y5_PEDO,
+      patientDistrictAr: "الكرادة",
+      patientAge: 8,
+      isChild: true,
+    },
+    {
+      sessionId: "verify-engine-19",
+      hasExplicitUserAge: false,
+      pendingLogs: [],
+    }
+  );
+  assert.equal(pedoShiftNoAge.result.success, false, "Assertion 19a FAILED: Y5_PEDO shift search must reject missing explicit age");
+  assert.equal(pedoShiftNoAge.result.error, "MANDATORY_AGE_REQUIRED", "Assertion 19a FAILED");
+
+  const prevBookNoAge = await executeAgentTool(
+    "book_screening_or_waitlist",
+    {
+      patientFullName: "علي كريم حسن",
+      patientPhone: "07701234567",
+      patientDistrictAr: "زيونة",
+      clinicalSummaryAr: "تنظيف خفيف وفلورايد في الوقائية",
+      category: ClinicalCategory.Y5_PREVENTION,
+      mode: "JOIN_WAITLIST",
+    },
+    {
+      sessionId: "verify-engine-19",
+      userMessagesText: "اسمي علي كريم حسن ورقمي 07701234567 أريد تنظيف وقائي في زيونة",
+      hasExplicitUserAge: false,
+      pendingLogs: [],
+    }
+  );
+  assert.equal(prevBookNoAge.result.success, false, "Assertion 19b FAILED: Y5_PREVENTION booking must reject missing explicit age");
+  assert.equal(prevBookNoAge.result.error, "MANDATORY_AGE_REQUIRED", "Assertion 19b FAILED");
+  console.log("✔ [19/19] Strict Mandatory Age Gate for Y5_PEDO & Y5_PREVENTION PASSED");
 
   // Restore clean seeded demo state
   const restored = await seedDemoDatabase(prisma);
   console.log("✔ Clean demo state restored:", restored);
-  console.log("=== ALL 16 DETERMINISTIC ENGINE ASSERTIONS PASSED ===");
+  console.log("=== ALL 19 DETERMINISTIC ENGINE ASSERTIONS PASSED ===");
 }
 
 runVerification()

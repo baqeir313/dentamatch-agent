@@ -73,6 +73,8 @@ function buildCompactStateContext(state: SessionCollectedState): string | null {
   if (state.toothRegion) summary.toothRegion = state.toothRegion;
   if (typeof state.patientAge === "number") summary.patientAge = state.patientAge;
   if (state.patientDistrictAr) summary.patientDistrictAr = state.patientDistrictAr;
+  if (state.patientFullName) summary.patientFullName = state.patientFullName;
+  if (state.patientPhone) summary.patientPhone = state.patientPhone;
   if (typeof state.selectedOptionIndex === "number") {
     summary.selectedOptionIndex = state.selectedOptionIndex;
   }
@@ -110,6 +112,8 @@ interface SessionCollectedState {
   toothRegion?: ToothRegion;
   patientAge?: number;
   patientDistrictAr?: string;
+  patientPhone?: string;
+  patientFullName?: string;
   clinicalSummaryAr?: string;
   multiSessionCommitted?: boolean;
   pedoGuardianConfirmed?: boolean;
@@ -373,14 +377,27 @@ function extractExplicitDistrict(text: string): string | undefined {
 }
 
 function extractExplicitAge(text: string): number | undefined {
+  const normalized = (text || "").replace(/[٠-٩]/g, (d) =>
+    String("٠١٢٣٤٥٦٧٨٩".indexOf(d))
+  );
   const match =
-    text.match(/(?:عمر[هيا]?|عمري|العمر)\s*[:=]?\s*(\d{1,2})/i) ??
-    text.match(/(\d{1,2})\s*(?:سنة|سنين|عام)/i);
+    normalized.match(/(?:عمر[هيا]?|عمري|العمر)\s*[:=]?\s*(\d{1,2})/i) ??
+    normalized.match(/(\d{1,2})\s*(?:سنة|سنين|عام|أعوام)/i) ??
+    normalized.match(/^\s*(\d{1,2})\s*$/);
   if (match) {
     const val = Number(match[1]);
     if (val >= 2 && val <= 100) return val;
   }
   return undefined;
+}
+
+function extractValidIraqiPhone(text: string): string | undefined {
+  const normalized = (text || "").replace(/[٠-٩]/g, (d) =>
+    String("٠١٢٣٤٥٦٧٨٩".indexOf(d))
+  );
+  const match = normalized.match(/(07[5789]\d[\s-]?\d{3}[\s-]?\d{4})/);
+  if (!match) return undefined;
+  return match[1].replace(/[\s-]/g, "");
 }
 
 function detectSelectedOptionIndex(
@@ -1053,6 +1070,45 @@ export async function runDentaMatchAgent(
 
   let currentTriageCaseId = session.triageCaseId;
   let currentPatientId = session.patientId;
+
+  // Hydrate verified session patient info (phone, fullName, age, district) for same-session rebooking!
+  const explicitAgeInMsg = extractExplicitAge(input.message);
+  if (typeof explicitAgeInMsg === "number") {
+    collectedState.patientAge = explicitAgeInMsg;
+  }
+  const explicitPhoneInMsg = extractValidIraqiPhone(input.message);
+  if (explicitPhoneInMsg) {
+    collectedState.patientPhone = explicitPhoneInMsg;
+  }
+  const explicitDistrictInMsg = extractExplicitDistrict(input.message);
+  if (explicitDistrictInMsg) {
+    collectedState.patientDistrictAr = explicitDistrictInMsg;
+  }
+
+  if (
+    currentPatientId &&
+    (!collectedState.patientPhone || !collectedState.patientFullName)
+  ) {
+    const linkedPatient = await prisma.patient.findUnique({
+      where: { id: currentPatientId },
+      select: { fullName: true, phone: true, age: true, districtAr: true },
+    });
+    if (linkedPatient) {
+      if (!collectedState.patientPhone && /^07[5789]\d{8}$/.test(linkedPatient.phone)) {
+        collectedState.patientPhone = linkedPatient.phone;
+      }
+      if (!collectedState.patientFullName && linkedPatient.fullName) {
+        collectedState.patientFullName = linkedPatient.fullName;
+      }
+      if (typeof collectedState.patientAge !== "number" && linkedPatient.age > 0) {
+        collectedState.patientAge = linkedPatient.age;
+      }
+      if (!collectedState.patientDistrictAr && linkedPatient.districtAr) {
+        collectedState.patientDistrictAr = linkedPatient.districtAr;
+      }
+    }
+  }
+
   let modelUsed = hasMedia ? MODEL_VISION : MODEL_FLASH;
   let usedFallbackCoordinator = false;
   let parsedResponse: AgentChatResponse;
@@ -1143,6 +1199,10 @@ export async function runDentaMatchAgent(
             .filter((m) => m.role === "user")
             .map((m) => m.text)
             .join(" ")} ${input.message}`;
+          const hasExplicitUserAge =
+            typeof collectedState.patientAge === "number" ||
+            typeof extractExplicitAge(allUserText) === "number";
+
           const toolResults = await Promise.all(
             functionCalls.map(async (fc) => {
               const name = fc.name ?? "unknown_tool";
@@ -1155,6 +1215,11 @@ export async function runDentaMatchAgent(
                 offeredShifts: collectedState.offeredShifts,
                 pendingLogs,
                 userMessagesText: allUserText,
+                verifiedPatientPhone: collectedState.patientPhone ?? null,
+                verifiedPatientFullName: collectedState.patientFullName ?? null,
+                verifiedPatientAge: collectedState.patientAge ?? null,
+                verifiedPatientDistrictAr: collectedState.patientDistrictAr ?? null,
+                hasExplicitUserAge,
               });
               return { name, args: (fc.args ?? {}) as Record<string, unknown>, outcome };
             })
@@ -1183,6 +1248,12 @@ export async function runDentaMatchAgent(
             if (outcome.updatedPatientDistrictAr) {
               collectedState.patientDistrictAr = outcome.updatedPatientDistrictAr;
             }
+            if (outcome.updatedPatientPhone) {
+              collectedState.patientPhone = outcome.updatedPatientPhone;
+            }
+            if (outcome.updatedPatientFullName) {
+              collectedState.patientFullName = outcome.updatedPatientFullName;
+            }
             if (outcome.updatedClinicalSummaryAr && !collectedState.clinicalSummaryAr) {
               collectedState.clinicalSummaryAr = outcome.updatedClinicalSummaryAr;
             }
@@ -1197,9 +1268,10 @@ export async function runDentaMatchAgent(
               const ticket = outcome.result.bookingTicket as BookingTicket;
               const isWaitlisted = outcome.result.outcome === "WAITLISTED";
               const cleanPatientName =
-                typeof args.patientFullName === "string"
-                  ? args.patientFullName.trim()
-                  : "المراجع";
+                outcome.updatedPatientFullName ||
+                (typeof args.patientFullName === "string" && args.patientFullName.trim()) ||
+                collectedState.patientFullName ||
+                "المراجع";
               shortCircuitedResponse = {
                 replyAr: isWaitlisted
                   ? `تم إدراجك بنجاح في قائمة الانتظار الذكية (${ticket.categoryLabelAr}) بالترتيب #${ticket.waitlistPosition ?? 1}، وسيتم إشعارك تلقائياً فور توفر أول شفت أكاديمي شاغر.`

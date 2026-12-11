@@ -238,11 +238,12 @@ export const AGENT_FUNCTION_DECLARATIONS: FunctionDeclaration[] = [
         patientFullName: {
           type: Type.STRING,
           description:
-            "Real person's full name explicitly stated by the patient (2+ words, NO confirmation phrases, NEVER copy the dental student's name).",
+            "Real person's full name explicitly stated by the patient (2+ words, NO confirmation phrases, NEVER copy the dental student's name). May be omitted if already verified in SESSION STATE CONTEXT.",
         },
         patientPhone: {
           type: Type.STRING,
-          description: "Iraqi mobile number: 11 digits starting with 077, 078, 079, or 075.",
+          description:
+            "Iraqi mobile number: 11 digits starting with 077, 078, 079, or 075. May be omitted on same-session rebooking when already verified in SESSION STATE CONTEXT.",
         },
         patientAge: {
           type: Type.INTEGER,
@@ -287,8 +288,6 @@ export const AGENT_FUNCTION_DECLARATIONS: FunctionDeclaration[] = [
         scheduledDateIso: { type: Type.STRING },
       },
       required: [
-        "patientFullName",
-        "patientPhone",
         "patientAge",
         "patientDistrictAr",
         "clinicalSummaryAr",
@@ -355,15 +354,15 @@ const ClassifyArgsSchema = z.object({
 const ShiftsArgsSchema = z.object({
   category: z.nativeEnum(ClinicalCategory),
   patientDistrictAr: z.string().trim().min(2),
-  patientAge: z.number().int().min(1).max(110),
+  patientAge: z.number().int().min(1).max(110).optional(),
   isChild: z.boolean().optional().default(false),
 });
 
 const BookArgsSchema = z.object({
-  patientFullName: z.string().min(2),
-  patientPhone: z.string().min(7),
-  patientAge: z.number().int().min(1).max(110),
-  patientDistrictAr: z.string().trim().min(2),
+  patientFullName: z.string().optional(),
+  patientPhone: z.string().optional(),
+  patientAge: z.number().int().min(1).max(110).optional(),
+  patientDistrictAr: z.string().trim().min(2).optional(),
   chronicConditions: z.array(z.string()).optional().default([]),
   clinicalSummaryAr: z.string().min(3),
   category: z.nativeEnum(ClinicalCategory),
@@ -413,6 +412,11 @@ export interface ToolExecutionContext {
   offeredShifts?: OfferedShiftSnapshot[];
   pendingLogs?: PendingAgentLog[];
   userMessagesText?: string;
+  verifiedPatientPhone?: string | null;
+  verifiedPatientFullName?: string | null;
+  verifiedPatientAge?: number | null;
+  verifiedPatientDistrictAr?: string | null;
+  hasExplicitUserAge?: boolean;
 }
 
 export interface ToolExecutionOutcome {
@@ -425,6 +429,26 @@ export interface ToolExecutionOutcome {
   updatedPatientAge?: number;
   updatedPatientDistrictAr?: string;
   updatedClinicalSummaryAr?: string;
+  updatedPatientPhone?: string;
+  updatedPatientFullName?: string;
+}
+
+const VALID_IRAQI_PHONE_REGEX = /^07[5789]\d{8}$/;
+
+function requiresStrictAgeGate(category: ClinicalCategory, isChild?: boolean): boolean {
+  return (
+    category === ClinicalCategory.Y5_PEDO ||
+    category === ClinicalCategory.Y5_PREVENTION ||
+    Boolean(isChild)
+  );
+}
+
+function isPlaceholderPhone(raw?: string | null): boolean {
+  if (!raw) return true;
+  const trimmed = raw.trim();
+  if (!trimmed) return true;
+  // Contains no digits at all (e.g. "غير متوفر", "unknown", "same")
+  return !/\d/.test(trimmed);
 }
 
 export async function executeAgentTool(
@@ -509,11 +533,54 @@ export async function executeAgentTool(
       }
 
       const args = parsed.data;
+      const effectiveAge = args.patientAge ?? ctx.verifiedPatientAge ?? undefined;
+
+      // HARD MANDATORY AGE GATE for Y5_PEDO, Y5_PREVENTION, and pediatric cases
+      if (requiresStrictAgeGate(args.category, args.isChild)) {
+        const hasVerifiedAge =
+          ctx.hasExplicitUserAge === true || typeof ctx.verifiedPatientAge === "number";
+        if (typeof effectiveAge !== "number" || ctx.hasExplicitUserAge === false) {
+          return {
+            result: {
+              success: false,
+              error: "MANDATORY_AGE_REQUIRED",
+              missingFields: ["patientAge"],
+              messageAr:
+                "لعيادة طب أسنان الأطفال وعيادة الطب الوقائي، يُشترط تحديد العمر الدقيق للمراجع بالأرقام أولاً قبل البحث عن الشفتات (للتحقق من الضوابط العمرية للعيادة). كم عمر المراجع بالضبط؟",
+            },
+          };
+        }
+        if (
+          args.category === ClinicalCategory.Y5_PEDO &&
+          effectiveAge > 13 &&
+          hasVerifiedAge
+        ) {
+          return {
+            result: {
+              success: false,
+              error: "PEDO_AGE_EXCEEDED",
+              messageAr:
+                "عيادة طب أسنان الأطفال مخصصة للأطفال (13 سنة فأقل) فقط. للبالغين يُرجى التحويل إلى عيادة المعالجة أو الوقائية.",
+            },
+          };
+        }
+      }
+
+      if (typeof effectiveAge !== "number") {
+        return {
+          result: {
+            success: false,
+            missingFields: ["patientAge"],
+            messageAr: "يرجى سؤال المريض عن عمره الحقيقي قبل عرض الشفتات الثابتة.",
+          },
+        };
+      }
+
       const district = normalizeBaghdadDistrict(args.patientDistrictAr);
       const candidates = await findMatchingStudents({
         category: args.category,
         patientDistrictAr: district,
-        patientAge: args.patientAge,
+        patientAge: effectiveAge,
         isChild: args.isChild,
         limit: 3,
       });
@@ -573,7 +640,7 @@ export async function executeAgentTool(
       return {
         updatedOfferedShifts: offeredShifts,
         updatedCategory: args.category,
-        updatedPatientAge: args.patientAge,
+        updatedPatientAge: effectiveAge,
         updatedPatientDistrictAr: district,
         result: {
           category: args.category,
@@ -614,8 +681,53 @@ export async function executeAgentTool(
         };
       }
 
-      // Deterministic Full Name Check (rejects "أؤكد الالتزام", trailing dashes, student name copy, or hallucinated names)
-      const nameCheck = validateRealFullName(args.patientFullName);
+      // Resolve effective age & enforce STRICT MANDATORY AGE GATE for Y5_PEDO & Y5_PREVENTION
+      const effectiveAge = args.patientAge ?? ctx.verifiedPatientAge ?? undefined;
+      if (requiresStrictAgeGate(args.category, args.isChild)) {
+        if (typeof effectiveAge !== "number" || ctx.hasExplicitUserAge === false) {
+          return {
+            result: {
+              success: false,
+              error: "MANDATORY_AGE_REQUIRED",
+              missingFields: ["patientAge"],
+              messageAr:
+                "لعيادة طب أسنان الأطفال وعيادة الطب الوقائي، يُشترط تزويدنا بالعمر الدقيق للمراجع بالأرقام أولاً قبل تثبيت الحجز. كم عمر المراجع بالضبط؟",
+            },
+          };
+        }
+        if (args.category === ClinicalCategory.Y5_PEDO && effectiveAge > 13) {
+          return {
+            result: {
+              success: false,
+              error: "PEDO_AGE_EXCEEDED",
+              messageAr: "عيادة طب أسنان الأطفال مخصصة للأطفال (13 سنة فأقل) فقط.",
+            },
+          };
+        }
+      }
+      const resolvedAge = effectiveAge ?? 30;
+      const resolvedDistrictRaw =
+        args.patientDistrictAr ?? ctx.verifiedPatientDistrictAr ?? "";
+      if (resolvedDistrictRaw.trim().length < 2) {
+        return {
+          result: {
+            success: false,
+            error: "MISSING_DISTRICT",
+            missingFields: ["patientDistrictAr"],
+            messageAr: "يرجى تزويدنا بمنطقة السكن في بغداد قبل تثبيت الحجز.",
+          },
+        };
+      }
+
+      // Same-Session Verified Name Reuse + Deterministic Full Name Check
+      const reusingVerifiedName =
+        (!args.patientFullName || args.patientFullName.trim().length < 2) &&
+        Boolean(ctx.verifiedPatientFullName);
+      const rawNameToValidate = reusingVerifiedName
+        ? ctx.verifiedPatientFullName!
+        : args.patientFullName ?? "";
+
+      const nameCheck = validateRealFullName(rawNameToValidate);
       if (!nameCheck.valid) {
         return {
           result: {
@@ -642,32 +754,59 @@ export async function executeAgentTool(
         };
       }
 
-      if (ctx.userMessagesText) {
-        // Strip offered student names so LLM cannot reuse a student's name tokens as the patient's name
-        let cleanedUserText = ctx.userMessagesText;
-        for (const o of ctx.offeredShifts ?? []) {
-          if (o.studentName) {
-            cleanedUserText = cleanedUserText.split(o.studentName).join(" ");
+      if (!reusingVerifiedName && ctx.userMessagesText) {
+        const matchesVerifiedSessionName =
+          ctx.verifiedPatientFullName &&
+          ctx.verifiedPatientFullName.trim() === nameCheck.cleanedName;
+        if (!matchesVerifiedSessionName) {
+          // Strip offered student names so LLM cannot reuse a student's name tokens as the patient's name
+          let cleanedUserText = ctx.userMessagesText;
+          for (const o of ctx.offeredShifts ?? []) {
+            if (o.studentName) {
+              cleanedUserText = cleanedUserText.split(o.studentName).join(" ");
+            }
           }
-        }
-        const nameWords = nameCheck.cleanedName.split(" ").filter((w) => w.length >= 2);
-        const allWordsMentionedByUser =
-          nameWords.length >= 2 && nameWords.every((w) => cleanedUserText.includes(w));
-        if (!allWordsMentionedByUser) {
-          return {
-            result: {
-              success: false,
-              error: "PATIENT_NAME_NOT_PROVIDED",
-              missingFields: ["patientFullName"],
-              messageAr:
-                "المراجع لم يكتب اسمه الكامل الحقيقي بعد. يرجى الطلب من المراجع كتابة اسمه الكامل (الاسم واللقب على الأقل) قبل تثبيت الحجز.",
-            },
-          };
+          const nameWords = nameCheck.cleanedName.split(" ").filter((w) => w.length >= 2);
+          const allWordsMentionedByUser =
+            nameWords.length >= 2 && nameWords.every((w) => cleanedUserText.includes(w));
+          if (!allWordsMentionedByUser) {
+            return {
+              result: {
+                success: false,
+                error: "PATIENT_NAME_NOT_PROVIDED",
+                missingFields: ["patientFullName"],
+                messageAr:
+                  "المراجع لم يكتب اسمه الكامل الحقيقي بعد. يرجى الطلب من المراجع كتابة اسمه الكامل (الاسم واللقب على الأقل) قبل تثبيت الحجز.",
+              },
+            };
+          }
         }
       }
 
-      const cleanPhone = args.patientPhone.replace(/[\s-]/g, "");
-      if (!/^07[5789]\d{8}$/.test(cleanPhone)) {
+      // Same-Session Verified Phone Reuse:
+      // If model omitted or passed a placeholder phone AND session already has a verified Iraqi phone, reuse it!
+      // Only raise format error if user explicitly typed a NEW invalid phone (e.g. 071...) OR no verified phone exists.
+      const rawPhoneArg = args.patientPhone ?? "";
+      const strippedArgPhone = rawPhoneArg.replace(/[\s-]/g, "");
+      const hasValidSessionPhone = Boolean(
+        ctx.verifiedPatientPhone && VALID_IRAQI_PHONE_REGEX.test(ctx.verifiedPatientPhone)
+      );
+
+      let cleanPhone = strippedArgPhone;
+      if (isPlaceholderPhone(rawPhoneArg)) {
+        cleanPhone = hasValidSessionPhone ? ctx.verifiedPatientPhone! : "";
+      } else if (!VALID_IRAQI_PHONE_REGEX.test(strippedArgPhone)) {
+        // Check if the user actually typed this invalid number in chat; if NOT and we have a verified session phone, reuse session phone!
+        const userTypedThisInvalidPhone = Boolean(
+          ctx.userMessagesText &&
+            ctx.userMessagesText.replace(/[\s-]/g, "").includes(strippedArgPhone)
+        );
+        if (!userTypedThisInvalidPhone && hasValidSessionPhone) {
+          cleanPhone = ctx.verifiedPatientPhone!;
+        }
+      }
+
+      if (!VALID_IRAQI_PHONE_REGEX.test(cleanPhone)) {
         return {
           result: {
             success: false,
@@ -681,7 +820,7 @@ export async function executeAgentTool(
 
       const isPediatric =
         args.isChild ||
-        args.patientAge <= 12 ||
+        resolvedAge <= 12 ||
         args.category === ClinicalCategory.Y5_PEDO;
 
       if (isPediatric && !args.pedoGuardianConfirmed) {
@@ -706,21 +845,21 @@ export async function executeAgentTool(
         };
       }
 
-      const district = normalizeBaghdadDistrict(args.patientDistrictAr);
+      const district = normalizeBaghdadDistrict(resolvedDistrictRaw);
       const cleanSummary = stripPhoneNumbers(args.clinicalSummaryAr);
 
       const patient = await prisma.patient.upsert({
         where: { phone: cleanPhone },
         update: {
           fullName: nameCheck.cleanedName,
-          age: args.patientAge,
+          age: resolvedAge,
           districtAr: district,
           chronicConditions: JSON.stringify(args.chronicConditions),
         },
         create: {
           fullName: nameCheck.cleanedName,
           phone: cleanPhone,
-          age: args.patientAge,
+          age: resolvedAge,
           districtAr: district,
           chronicConditions: JSON.stringify(args.chronicConditions),
           reliabilityScore: 100,
@@ -803,6 +942,10 @@ export async function executeAgentTool(
           return {
             updatedPatientId: patient.id,
             updatedTriageCaseId: triageCase.id,
+            updatedPatientPhone: cleanPhone,
+            updatedPatientFullName: nameCheck.cleanedName,
+            updatedPatientAge: resolvedAge,
+            updatedPatientDistrictAr: district,
             result: {
               success: true,
               outcome: "BOOKED",
@@ -848,6 +991,10 @@ export async function executeAgentTool(
             return {
               updatedPatientId: patient.id,
               updatedTriageCaseId: triageCase.id,
+              updatedPatientPhone: cleanPhone,
+              updatedPatientFullName: nameCheck.cleanedName,
+              updatedPatientAge: resolvedAge,
+              updatedPatientDistrictAr: district,
               result: {
                 success: true,
                 outcome: "WAITLISTED",
@@ -887,6 +1034,10 @@ export async function executeAgentTool(
       return {
         updatedPatientId: patient.id,
         updatedTriageCaseId: triageCase.id,
+        updatedPatientPhone: cleanPhone,
+        updatedPatientFullName: nameCheck.cleanedName,
+        updatedPatientAge: resolvedAge,
+        updatedPatientDistrictAr: district,
         result: {
           success: true,
           outcome: "WAITLISTED",
